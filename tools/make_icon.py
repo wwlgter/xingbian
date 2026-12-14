@@ -57,21 +57,24 @@ shape = Image.alpha_composite(shape, white)
 
 canvas = Image.alpha_composite(bg, shape)
 
-os.makedirs(out+"/mipmap-anydpi-v26", exist_ok=True)
+DENS = {"mdpi":1.0,"hdpi":1.5,"xhdpi":2.0,"xxhdpi":3.0,"xxxhdpi":4.0}
 fg = Image.new("RGBA",(W,W),(0,0,0,0)); fg.paste(shape,(0,0),shape)
-fg.resize((S,S),Image.LANCZOS).save(out+"/mipmap-anydpi-v26/ic_launcher_foreground.png")
-bg.resize((S,S),Image.LANCZOS).save(out+"/mipmap-anydpi-v26/ic_launcher_background.png")
-
-for dp,px in {"mdpi":48,"hdpi":72,"xhdpi":96,"xxhdpi":144,"xxxhdpi":192}.items():
+for dp,scale in DENS.items():
     p=out+"/mipmap-"+dp; os.makedirs(p,exist_ok=True)
-    canvas.resize((px,px),Image.LANCZOS).save(p+"/ic_launcher.png")
-    canvas.resize((px,px),Image.LANCZOS).save(p+"/ic_launcher_round.png")
+    # 自适应图标的两层：108dp 画布
+    px108=int(108*scale)
+    fg.resize((px108,px108),Image.LANCZOS).save(p+"/ic_launcher_foreground.png")
+    bg.resize((px108,px108),Image.LANCZOS).save(p+"/ic_launcher_background.png")
+    # 旧式整图标：48dp 基准
+    px48=int(48*scale)
+    canvas.resize((px48,px48),Image.LANCZOS).save(p+"/ic_launcher.png")
+    canvas.resize((px48,px48),Image.LANCZOS).save(p+"/ic_launcher_round.png")
+os.makedirs(out+"/mipmap-anydpi-v26", exist_ok=True)
 
 xml='''<?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@mipmap/ic_launcher_background"/>
     <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
-    <monochrome android:drawable="@mipmap/ic_launcher_foreground"/>
 </adaptive-icon>
 '''
 for n in ("ic_launcher.xml","ic_launcher_round.xml"):

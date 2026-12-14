@@ -11,9 +11,18 @@ android {
     defaultConfig {
         applicationId = "io.github.wwlgter.xingbian"
         minSdk = 29
-        targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0"
+        // targetSdk 必须是 29，不能是 35。
+        // 原因：requestLegacyExternalStorage 这个兼容开关只在「目标版本正好等于 29」
+        // 时才被系统承认。目标版本一旦 >= 30，Android 10 会强制启用分区存储，
+        // 即使拿到 READ/WRITE_EXTERNAL_STORAGE，File.listFiles() 对别人创建的文件
+        // 也会返回 null —— 表现就是文件列表一片空白。
+        // 实测对照：旧版（targetSdk 29）在同一台手机能列出 /sdcard/Download 的 8 个目录，
+        // 新版（targetSdk 35）同一个目录返回 0 项。
+        // compileSdk 保持 35 不变，只是声明「我按 Android 10 的存储模型运行」。
+        targetSdk = 29
+        // 打包时用 compileSdk 35 的 API，但运行时按 29 的行为走，这是允许的。
+        versionCode = 5
+        versionName = "0.5.0"
         // ABI 由下面的 splits 决定（Gradle 不允许 abiFilters 和 splits 同时存在）。
         // ffmpeg-kit 8.1.9 只提供 arm64-v8a 和 x86_64 两种原生库——我解开 AAR 确认过，
         // 里面只有 jni/arm64-v8a 和 jni/x86_64。armeabi-v7a 没有对应的 so，

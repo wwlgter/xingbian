@@ -1,6 +1,7 @@
 package io.github.wwlgter.xingbian
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.widget.Toast
@@ -50,17 +51,38 @@ private fun Root() {
     val prefs = remember { Prefs(ctx) }
     var tasks by remember { mutableStateOf<List<Task>>(emptyList()) }
 
-    // 权限
-    val needPerm = remember {
-        ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
-    }
-    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (!ok) Toast.makeText(ctx, "没给存储权限，读不到文件", Toast.LENGTH_SHORT).show()
-    }
-    // 通知权限：转换期间靠通知栏显示进度，没有它就看不到进度条
+    // ---------------- 存储权限 ----------------
+    // Android 11+：READ_EXTERNAL_STORAGE 只覆盖媒体，要读 /sdcard 下任意文件
+    // （包括别人放的、Download 里的、各种 App 目录）必须拿「所有文件访问权限」。
+    // Android 10 及以下：靠 READ/WRITE_EXTERNAL_STORAGE，加上 manifest 里的
+    // requestLegacyExternalStorage 才能绕过分区存储。
+    var storageOk by remember { mutableStateOf(Fs.directAccessOk()) }
+
+    val legacyPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { storageOk = Fs.directAccessOk() }
+
     val notifyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    // 从系统设置页回来后重新检查
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) storageOk = Fs.directAccessOk()
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
     LaunchedEffect(Unit) {
-        if (needPerm) permLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+        if (android.os.Build.VERSION.SDK_INT < 30) {
+            val need = ArrayList<String>()
+            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED)
+                need.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED)
+                need.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            if (need.isNotEmpty()) legacyPermLauncher.launch(need.toTypedArray())
+        }
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -84,7 +106,23 @@ private fun Root() {
                 when (tab) {
                     0 -> HomeScreen(
                         picked = picked, preset = preset, surround = surround, busy = busy,
-                        onPick = { showPicker = true },
+                        onPick = {
+                            if (storageOk) showPicker = true
+                            else if (android.os.Build.VERSION.SDK_INT >= 30) {
+                                runCatching {
+                                    ctx.startActivity(Intent(
+                                        android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                        android.net.Uri.parse("package:" + ctx.packageName)
+                                    ))
+                                }
+                                Toast.makeText(ctx, "请打开「所有文件访问权限」，否则看不到文件", Toast.LENGTH_LONG).show()
+                            } else {
+                                legacyPermLauncher.launch(arrayOf(
+                                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                                ))
+                            }
+                        },
                         onRemove = { picked = picked - it },
                         onOpenPreset = { showPreset = true },
                         onSurround = { surround = it; Haptics.light(view) },

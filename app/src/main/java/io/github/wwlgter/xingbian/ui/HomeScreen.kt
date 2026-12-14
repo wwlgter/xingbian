@@ -118,12 +118,15 @@ fun HomeScreen(
         }
 
         // 底部主按钮
+        val idle = picked.isEmpty() || busy
+        val btnBrush: Brush = if (idle) Brush.horizontalGradient(listOf(Surface2, Surface2))
+                              else Brush.horizontalGradient(listOf(Violet, Cyan))
         Box(Modifier.fillMaxWidth().padding(18.dp)) {
             Box(
                 Modifier.fillMaxWidth().height(54.dp)
                     .clip(RoundedCornerShape(27.dp))
-                    .background(if (picked.isEmpty() || busy) Surface2 else Brush.horizontalGradient(listOf(Violet, Cyan)))
-                    .clickable(enabled = picked.isNotEmpty() && !busy) { onStart() },
+                    .background(btnBrush)
+                    .clickable(enabled = !idle) { onStart() },
                 contentAlignment = Alignment.Center
             ) {
                 Text(

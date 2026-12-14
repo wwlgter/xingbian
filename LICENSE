@@ -1,0 +1,6 @@
+GNU GENERAL PUBLIC LICENSE
+Version 3, 29 June 2007
+
+本项目以 GPL-3.0 发布，因为依赖 ffmpeg-kit full-gpl（FFmpeg，GPL-3.0）。
+
+完整许可证文本见 https://www.gnu.org/licenses/gpl-3.0.txt

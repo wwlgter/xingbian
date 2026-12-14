@@ -14,12 +14,10 @@ android {
         targetSdk = 35
         versionCode = 3
         versionName = "0.3.0"
-        // ffmpeg-kit 8.1.9 只提供 arm64-v8a 和 x86_64 两种原生库（我解开 AAR 确认过，
-        // 里面只有 jni/arm64-v8a 和 jni/x86_64）。armeabi-v7a 没有对应的 so，
+        // ABI 由下面的 splits 决定（Gradle 不允许 abiFilters 和 splits 同时存在）。
+        // ffmpeg-kit 8.1.9 只提供 arm64-v8a 和 x86_64 两种原生库——我解开 AAR 确认过，
+        // 里面只有 jni/arm64-v8a 和 jni/x86_64。armeabi-v7a 没有对应的 so，
         // 带上它只会得到一个装了必崩的包，所以不带。
-        //   arm64-v8a  → 2017 年以后几乎所有手机
-        //   x86_64     → 模拟器、Chromebook、Windows 子系统
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
     buildTypes {

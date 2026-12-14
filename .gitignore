@@ -7,3 +7,6 @@ local.properties
 *.keystore
 !debug.jks
 engine-test/out/
+desktop/src/main/resources/ffmpeg/
+desktop/build/
+desktop/.gradle/

@@ -4,7 +4,7 @@
 set -uo pipefail
 cd "$(dirname "$0")"
 ROOT="$(cd .. && pwd)"
-ENGINE_SRC="$ROOT/app/src/main/java/io/github/wwlgter/xingbian/engine"
+ENGINE_SRC="$ROOT/engine/src/main/java/io/github/wwlgter/xingbian/engine"
 OUT="$PWD/out"
 MEDIA="$PWD/media"
 

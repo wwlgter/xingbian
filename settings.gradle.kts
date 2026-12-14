@@ -18,4 +18,5 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "xingbian"
+include(":engine")
 include(":app")

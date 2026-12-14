@@ -53,6 +53,8 @@ android {
 }
 
 dependencies {
+    implementation(project(":engine"))
+
     val composeBom = platform("androidx.compose:compose-bom:2024.09.03")
     implementation(composeBom)
     implementation("androidx.core:core-ktx:1.13.1")

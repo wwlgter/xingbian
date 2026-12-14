@@ -18,8 +18,14 @@ import java.util.List;
  */
 public class EngineTest {
 
-    static final String FFMPEG = "/usr/bin/ffmpeg";
-    static final String FFPROBE = "/usr/bin/ffprobe";
+    static final String FFMPEG = ffmpegBin("ffmpeg");
+    static final String FFPROBE = ffmpegBin("ffprobe");
+
+    /** 优先用 /usr/bin 下的，没有就交给 PATH。 */
+    static String ffmpegBin(String name) {
+        java.io.File f = new java.io.File("/usr/bin/" + name);
+        return f.canExecute() ? f.getAbsolutePath() : name;
+    }
     static String MEDIA, OUT;
 
     static int pass = 0, fail = 0;

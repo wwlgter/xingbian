@@ -18,6 +18,10 @@ dependencies {
 // 不用发版、不用同步，改一处两边都生效。
 sourceSets["main"].java.srcDir("../engine/src/main/java")
 
+tasks.withType<org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask> {
+    jvmArgs += listOf("-Dfile.encoding=UTF-8")
+}
+
 tasks.withType<JavaCompile> {
     options.encoding = "UTF-8"
     options.release.set(17)
@@ -31,7 +35,10 @@ compose.desktop {
             targetFormats(TargetFormat.Exe, TargetFormat.Msi)
             packageName = "Xingbian"
             packageVersion = "1.0.0"
-            description = "形变 · 音视频格式转换"
+            // jpackage 会用系统代码页读参数文件（Windows 上不是 UTF-8），
+            // 这里写中文会报 "Input length = 1"。所以打包元数据只用 ASCII，
+            // 界面上显示的中文在运行时由代码给出，不受影响。
+            description = "Xingbian - media format converter"
             vendor = "wwlgter"
             copyright = "GPL-3.0"
 

@@ -38,6 +38,17 @@ jobs:
       - name: Engine tests
         run: ./engine-test/run.sh
 
+      - name: Render UI screenshots
+        continue-on-error: true
+        run: gradle :app:recordPaparazziDebug --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-screenshots
+          path: app/src/test/snapshots/images/*.png
+          if-no-files-found: warn
+
       - name: Build debug APK
         run: |
           # 依赖下载偶尔被限流（429），失败就退避重试，最多三次

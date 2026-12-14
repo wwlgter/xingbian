@@ -2,6 +2,9 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    // Paparazzi：在 JVM 上把 Compose 界面渲染成 PNG，不需要模拟器。
+    // 有了它我才能「看到」自己写的界面，而不是盲写。
+    id("app.cash.paparazzi") version "1.3.5"
 }
 
 android {
@@ -77,6 +80,7 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-video:2.7.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
+    testImplementation("junit:junit:4.13.2")
 
     // ffmpeg-kit 原项目 2025-01 归档、4 月从 Maven Central 下架。
     // 这是社区维护的续作：同包名同 API，只换 groupId；FFmpeg 8.1.9，SDK 35，16KB 页对齐。

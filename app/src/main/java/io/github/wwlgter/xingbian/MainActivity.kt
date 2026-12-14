@@ -1,78 +1,131 @@
 package io.github.wwlgter.xingbian
 
-import android.os.Build
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-
-private val Bg     = Color(0xFF0C0A18)
-private val Violet = Color(0xFF8A68FF)
-private val Cyan   = Color(0xFF30E2D6)
+import androidx.core.content.ContextCompat
+import io.github.wwlgter.xingbian.core.Fs
+import io.github.wwlgter.xingbian.core.Queue
+import io.github.wwlgter.xingbian.core.Task
+import io.github.wwlgter.xingbian.engine.Presets
+import io.github.wwlgter.xingbian.model.Item
+import io.github.wwlgter.xingbian.ui.*
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent {
-            MaterialTheme(colorScheme = darkColorScheme(primary = Violet, secondary = Cyan)) {
-                Surface(Modifier.fillMaxSize(), color = Bg) { Shell() }
+        setContent { XingTheme { Root() } }
+    }
+}
+
+@Composable
+private fun Root() {
+    val ctx = LocalContext.current
+    var tab by remember { mutableIntStateOf(0) }
+    var picked by remember { mutableStateOf<List<Item>>(emptyList()) }
+    var preset by remember { mutableStateOf(Presets.byId("asmr-voice") ?: Presets.all().first()) }
+    var surround by remember { mutableIntStateOf(0) }
+    var showPicker by remember { mutableStateOf(false) }
+    var showPreset by remember { mutableStateOf(false) }
+    var tasks by remember { mutableStateOf<List<Task>>(emptyList()) }
+
+    // 权限
+    val needPerm = remember {
+        ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+    }
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (!ok) Toast.makeText(ctx, "没给存储权限，读不到文件", Toast.LENGTH_SHORT).show()
+    }
+    LaunchedEffect(Unit) {
+        if (needPerm) permLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+
+    // 任务轮询：Queue 里的 Task 是原地修改的，靠轮询刷新
+    LaunchedEffect(Unit) {
+        while (true) {
+            tasks = runCatching { Queue.get(ctx).all().toList() }.getOrDefault(emptyList())
+            delay(400)
+        }
+    }
+
+    val busy = tasks.any { it.state == Task.State.RUNNING || it.state == Task.State.WAITING }
+
+    Box(Modifier.fillMaxSize().background(Bg)) {
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(1f)) {
+                when (tab) {
+                    0 -> HomeScreen(
+                        picked = picked, preset = preset, surround = surround, busy = busy,
+                        onPick = { showPicker = true },
+                        onRemove = { picked = picked - it },
+                        onOpenPreset = { showPreset = true },
+                        onSurround = { surround = it },
+                        onStart = {
+                            val (list, err) = buildTasks(ctx, picked, preset, surround)
+                            if (err != null) {
+                                Toast.makeText(ctx, err, Toast.LENGTH_LONG).show()
+                            } else {
+                                enqueue(ctx, list)
+                                picked = emptyList()
+                                tab = 1
+                            }
+                        }
+                    )
+                    else -> TasksScreen(
+                        tasks = tasks,
+                        onCancel = { runCatching { Queue.get(ctx).cancel(it) } },
+                        onOpen = { t -> runCatching { Fs.openWith(ctx, t.outFile) } }
+                    )
+                }
+            }
+            BottomBar(tab) { tab = it }
+        }
+
+        if (showPicker) {
+            Box(Modifier.fillMaxSize().background(Bg)) {
+                FilePicker(
+                    onDone = { picked = (picked + it).distinctBy { p -> p.path() }; showPicker = false },
+                    onCancel = { showPicker = false }
+                )
+            }
+        }
+        if (showPreset) {
+            Box(Modifier.fillMaxSize().background(Bg.copy(alpha = 0.55f)).clickable { showPreset = false })
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                PresetSheet(preset, onPick = { preset = it; showPreset = false }, onClose = { showPreset = false })
             }
         }
     }
 }
 
 @Composable
-private fun Shell() {
-    Column(
-        Modifier.fillMaxSize().padding(28.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            "形变",
-            fontSize = 44.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color.Transparent,
-            style = MaterialTheme.typography.displayMedium.copy(
-                brush = Brush.linearGradient(listOf(Violet, Cyan))
-            )
-        )
-        Spacer(Modifier.height(10.dp))
-        Text("管道验证包", color = Color(0xFF8E8AA6), fontSize = 14.sp)
-        Spacer(Modifier.height(28.dp))
-        Box(
-            Modifier.fillMaxWidth().height(1.dp)
-                .background(Brush.horizontalGradient(listOf(Violet, Cyan)))
-        )
-        Spacer(Modifier.height(28.dp))
-        Info("版本", "0.1.0")
-        Info("构建", "GitHub Actions")
-        Info("设备", "${Build.MANUFACTURER} ${Build.MODEL}")
-        Info("Android", "${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
-        Info("ABI", Build.SUPPORTED_ABIS.firstOrNull() ?: "?")
-    }
-}
-
-@Composable
-private fun Info(k: String, v: String) {
+private fun BottomBar(tab: Int, onTab: (Int) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
+        Modifier.fillMaxWidth().background(Surface).padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(k, color = Color(0xFF6F6B85), fontSize = 13.sp)
-        Text(v, color = Color(0xFFD8D5E6), fontSize = 13.sp)
+        listOf("转换", "任务").forEachIndexed { i, n ->
+            Text(
+                n,
+                style = if (i == tab) T15.copy(color = Violet) else T13,
+                modifier = Modifier.clickable { onTab(i) }.padding(horizontal = 40.dp, vertical = 10.dp)
+            )
+        }
     }
 }

@@ -16,15 +16,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import io.github.wwlgter.xingbian.core.Fs
+import io.github.wwlgter.xingbian.core.Prefs
 import io.github.wwlgter.xingbian.core.Queue
 import io.github.wwlgter.xingbian.core.Task
 import io.github.wwlgter.xingbian.engine.Presets
 import io.github.wwlgter.xingbian.model.Item
 import io.github.wwlgter.xingbian.ui.*
 import kotlinx.coroutines.delay
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -42,6 +45,9 @@ private fun Root() {
     var surround by remember { mutableIntStateOf(0) }
     var showPicker by remember { mutableStateOf(false) }
     var showPreset by remember { mutableStateOf(false) }
+    var showDirPicker by remember { mutableStateOf(false) }
+    val view = LocalView.current
+    val prefs = remember { Prefs(ctx) }
     var tasks by remember { mutableStateOf<List<Task>>(emptyList()) }
 
     // 权限
@@ -74,28 +80,39 @@ private fun Root() {
                         onPick = { showPicker = true },
                         onRemove = { picked = picked - it },
                         onOpenPreset = { showPreset = true },
-                        onSurround = { surround = it },
+                        onSurround = { surround = it; Haptics.light(view) },
                         onStart = {
                             val (list, err) = buildTasks(ctx, picked, preset, surround)
                             if (err != null) {
                                 Toast.makeText(ctx, err, Toast.LENGTH_LONG).show()
                             } else {
                                 enqueue(ctx, list)
+                                Haptics.medium(view)
                                 picked = emptyList()
                                 tab = 1
                             }
                         }
                     )
-                    else -> TasksScreen(
+                    1 -> TasksScreen(
                         tasks = tasks,
                         onCancel = { runCatching { Queue.get(ctx).cancel(it) } },
                         onOpen = { t -> runCatching { Fs.openWith(ctx, t.outFile) } }
                     )
+                    else -> SettingsScreen(onPickDir = { showDirPicker = true })
                 }
             }
-            BottomBar(tab) { tab = it }
+            BottomBar(tab) { if (it != tab) { Haptics.light(view); tab = it } }
         }
 
+        if (showDirPicker) {
+            Box(Modifier.fillMaxSize().background(Bg)) {
+                DirPicker(
+                    start = File(prefs.outDir()),
+                    onDone = { d -> prefs.put(Prefs.K_OUT_DIR, d.absolutePath); showDirPicker = false },
+                    onCancel = { showDirPicker = false }
+                )
+            }
+        }
         if (showPicker) {
             Box(Modifier.fillMaxSize().background(Bg)) {
                 FilePicker(
@@ -120,7 +137,7 @@ private fun BottomBar(tab: Int, onTab: (Int) -> Unit) {
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        listOf("转换", "任务").forEachIndexed { i, n ->
+        listOf("转换", "任务", "设置").forEachIndexed { i, n ->
             Text(
                 n,
                 style = if (i == tab) T15.copy(color = Violet) else T13,

@@ -12,7 +12,7 @@ import java.util.Set;
 /** 所有可调参数集中在这里，设置页、转换页、任务队列都读同一份。 */
 public final class Prefs {
 
-    public static final String NAME = "liuzhuan";
+    public static final String NAME = "xingbian";
 
     // 输出
     public static final String K_OUT_DIR = "outDir";
@@ -101,7 +101,7 @@ public final class Prefs {
     }
 
     public static String defaultOutDir() {
-        return "/sdcard/Download/流转";
+        return "/sdcard/Download/形变";
     }
 
     public int bitrate() { return i(K_BITRATE, 192); }

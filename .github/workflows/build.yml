@@ -7,7 +7,9 @@ on:
 
 jobs:
   apk:
-    runs-on: ubuntu-latest
+    # 固定 24.04：它的 ffmpeg 是 6.1，跟 APK 里打包的 ffmpeg-kit 6.0 同代。
+    # ubuntu-latest 现在给的是 ffmpeg 8.0，webm+opus 的解码行为和 6.x 不同，测出来的不是线上行为。
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 

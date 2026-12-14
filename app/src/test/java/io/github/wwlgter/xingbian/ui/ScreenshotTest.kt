@@ -46,7 +46,7 @@ class ScreenshotTest {
                     preset = Presets.byId("asmr-voice")!!,
                     surround = 0,
                     busy = false,
-                    onPick = {}, onRemove = {}, onOpenPreset = {}, onSurround = {}, onStart = {}
+                    onPick = {}, onRemove = {}, onOpenPreset = {}, onOpenSpatial = {}, onStart = {}
                 )
             }
         }
@@ -65,7 +65,7 @@ class ScreenshotTest {
                     preset = Presets.byId("asmr-surround")!!,
                     surround = 2,
                     busy = false,
-                    onPick = {}, onRemove = {}, onOpenPreset = {}, onSurround = {}, onStart = {}
+                    onPick = {}, onRemove = {}, onOpenPreset = {}, onOpenSpatial = {}, onStart = {}
                 )
             }
         }
@@ -88,6 +88,15 @@ class ScreenshotTest {
         paparazzi.snapshot {
             XingTheme {
                 TasksScreen(tasks = emptyList(), onCancel = {}, onOpen = {})
+            }
+        }
+    }
+
+    @Test
+    fun `空间感面板`() {
+        paparazzi.snapshot {
+            XingTheme {
+                SpatialSheet(current = 2, onPick = {}, onClose = {})
             }
         }
     }

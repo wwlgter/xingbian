@@ -38,7 +38,7 @@ fun HomeScreen(
     onPick: () -> Unit,
     onRemove: (Item) -> Unit,
     onOpenPreset: () -> Unit,
-    onSurround: (Int) -> Unit,
+    onOpenSpatial: () -> Unit,
     onStart: () -> Unit
 ) {
     val total = picked.sumOf { it.size }
@@ -148,31 +148,19 @@ fun HomeScreen(
 
             Spacer(Modifier.height(9.dp))
 
-            Column(
+            Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surface)
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .clickable(enabled = !busy) { onOpenSpatial() }
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("空间感", style = T11, modifier = Modifier.width(52.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        SURROUND_NAMES.forEachIndexed { i, n ->
-                            val on = i == surround
-                            Box(
-                                Modifier.clip(RoundedCornerShape(15.dp))
-                                    .background(if (on) Violet else Surface2)
-                                    .clickable(enabled = !busy) { onSurround(i) }
-                                    .padding(horizontal = 13.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    n,
-                                    style = if (on) T13.copy(color = Color(0xFF0C0A18), fontWeight = FontWeight.SemiBold) else T13
-                                )
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(7.dp))
-                Text(SURROUND_HINT[surround.coerceIn(0, 3)], style = T11)
+                Column(Modifier.width(40.dp)) { Text("空间感", style = T11) }
+                WidthDots(surround)
+                Spacer(Modifier.width(11.dp))
+                Text(SURROUND_NAMES[surround.coerceIn(0, 3)], style = T15, modifier = Modifier.weight(1f))
+                Text(SURROUND_HINT[surround.coerceIn(0, 3)], style = T11, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 120.dp))
+                Text(" ›", style = T15, color = TextLow)
             }
 
             Spacer(Modifier.height(12.dp))
@@ -200,6 +188,16 @@ fun HomeScreen(
             }
             Spacer(Modifier.height(16.dp))
         }
+    }
+}
+
+/** 两个光点，距离 = 当前空间感档位。在行里就能看出「现在张开多少」。 */
+@Composable
+private fun WidthDots(level: Int) {
+    val gap = 3.dp + (7.dp * level.coerceIn(0, 3))
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
+        Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(Violet))
+        Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(Cyan))
     }
 }
 

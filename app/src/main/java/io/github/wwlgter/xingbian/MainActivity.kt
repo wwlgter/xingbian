@@ -47,6 +47,7 @@ private fun Root() {
     var showPicker by remember { mutableStateOf(false) }
     var showPreset by remember { mutableStateOf(false) }
     var showDirPicker by remember { mutableStateOf(false) }
+    var showSpatial by remember { mutableStateOf(false) }
     val view = LocalView.current
     val prefs = remember { Prefs(ctx) }
     var tasks by remember { mutableStateOf<List<Task>>(emptyList()) }
@@ -125,7 +126,7 @@ private fun Root() {
                         },
                         onRemove = { picked = picked - it },
                         onOpenPreset = { showPreset = true },
-                        onSurround = { surround = it; Haptics.light(view) },
+                        onOpenSpatial = { showSpatial = true },
                         onStart = {
                             val (list, err) = buildTasks(ctx, picked, preset, surround)
                             if (err != null) {
@@ -155,6 +156,16 @@ private fun Root() {
                     start = File(prefs.outDir()),
                     onDone = { d -> prefs.put(Prefs.K_OUT_DIR, d.absolutePath); showDirPicker = false },
                     onCancel = { showDirPicker = false }
+                )
+            }
+        }
+        if (showSpatial) {
+            Box(Modifier.fillMaxSize().background(Bg.copy(alpha = 0.55f)).clickable { showSpatial = false })
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                SpatialSheet(
+                    current = surround,
+                    onPick = { surround = it; Haptics.medium(view) },
+                    onClose = { showSpatial = false }
                 )
             }
         }

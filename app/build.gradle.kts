@@ -72,6 +72,10 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
+    // 图片/视频缩略图：Coil 是 Android 上最成熟的开源图片加载库，
+    // 自带内存+磁盘缓存和异步解码，比自己写 Bitmap 缓存靠谱。
+    implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("io.coil-kt:coil-video:2.7.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     // ffmpeg-kit 原项目 2025-01 归档、4 月从 Maven Central 下架。

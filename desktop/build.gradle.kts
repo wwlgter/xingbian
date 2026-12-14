@@ -11,16 +11,11 @@ kotlin { jvmToolchain(17) }
 dependencies {
     implementation(compose.desktop.currentOs)
     implementation(compose.material3)
-    implementation(compose.materialIconsExtended)
 }
 
 // 引擎是纯 Java 的，直接按源码目录挂进来 —— 手机端和桌面端跑的是同一份转换逻辑，
 // 不用发版、不用同步，改一处两边都生效。
 sourceSets["main"].java.srcDir("../engine/src/main/java")
-
-tasks.withType<org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask> {
-    jvmArgs += listOf("-Dfile.encoding=UTF-8")
-}
 
 tasks.withType<JavaCompile> {
     options.encoding = "UTF-8"

@@ -157,6 +157,9 @@ public final class Queue {
         }
         if (!running.compareAndSet(false, true)) return;
         stopRequested = false;
+        // 拉起前台服务：转码动辄几分钟到几十分钟，用户一定会切走，
+        // 没有前台服务进程会被系统回收，转了一半的文件直接报废。
+        try { ConvertService.start(ctx); } catch (Exception ignored) { }
         new Thread(new Runnable() {
             public void run() {
                 try {
@@ -385,5 +388,7 @@ public final class Queue {
                 for (Listener l : listeners) l.onQueueIdle(fok, ffail, fskip);
             }
         });
+        try { ConvertService.stop(ctx); } catch (Exception ignored) { }
+    
     }
 }

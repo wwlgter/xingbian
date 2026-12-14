@@ -57,8 +57,15 @@ private fun Root() {
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (!ok) Toast.makeText(ctx, "没给存储权限，读不到文件", Toast.LENGTH_SHORT).show()
     }
+    // 通知权限：转换期间靠通知栏显示进度，没有它就看不到进度条
+    val notifyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(Unit) {
         if (needPerm) permLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notifyLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     // 任务轮询：Queue 里的 Task 是原地修改的，靠轮询刷新

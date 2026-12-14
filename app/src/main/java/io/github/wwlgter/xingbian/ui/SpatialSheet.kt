@@ -12,6 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -22,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 private val LEVELS = listOf("关", "轻微", "加宽", "很宽")
 private val HINTS = listOf(
@@ -34,11 +36,10 @@ private val HINTS = listOf(
 /**
  * 空间声场调节。
  *
- * 画一个俯视的人头，声音用左右两个光点表示 —— 两点之间的距离就是「宽」。
- * 手指往外拖 = 张开，往里拖 = 收拢。不需要任何文字解释，图形自己会说话。
+ * 俯视的人头，声音用左右两个光点表示 —— 两点之间的距离就是「宽」。
+ * 手指往外拖 = 张开，往里拖 = 收拢。图形自己会说话，不用看文字。
  *
- * 上下方向代表「深」，现在引擎还没做，所以这里只让水平方向可拖，
- * 免得画了能拖却没效果，让人以为坏了。
+ * 只开放水平方向：上下代表「深」，引擎目前还没做，画了能拖却没效果会让人以为坏了。
  */
 @Composable
 fun SpatialSheet(
@@ -48,8 +49,13 @@ fun SpatialSheet(
 ) {
     var level by remember { mutableFloatStateOf(current.toFloat().coerceIn(0f, 3f)) }
 
+    fun commit(v: Float) {
+        level = v.coerceIn(0f, 3f)
+        onPick(level.roundToInt().coerceIn(0, 3))
+    }
+
     Column(
-        Modifier.fillMaxHeight(0.78f).fillMaxWidth()
+        Modifier.fillMaxHeight(0.8f).fillMaxWidth()
             .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
             .background(Surface)
     ) {
@@ -57,81 +63,115 @@ fun SpatialSheet(
             Box(Modifier.size(40.dp, 4.dp).clip(RoundedCornerShape(2.dp)).background(Line))
         }
         Row(
-            Modifier.fillMaxWidth().padding(22.dp, 16.dp, 22.dp, 0.dp),
+            Modifier.fillMaxWidth().padding(24.dp, 16.dp, 24.dp, 0.dp),
             verticalAlignment = Alignment.Bottom
         ) {
             Text("空间感", style = T20.copy(fontSize = 19.sp), modifier = Modifier.weight(1f))
-            Text(LEVELS[level.toInt().coerceIn(0, 3)], style = T15.copy(color = Violet, fontWeight = FontWeight.SemiBold))
+            Text(
+                LEVELS[level.roundToInt().coerceIn(0, 3)],
+                style = T15.copy(color = Violet, fontWeight = FontWeight.SemiBold)
+            )
         }
 
-        // 人头 + 声源
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            HeadCanvas(level) { l ->
-                val r = l.coerceIn(0f, 3f)
-                val rounded = r.toInt()
-                if (rounded != level.toInt()) level = r
-                onPick(rounded)
-                level = r
+        Box(
+            Modifier.fillMaxWidth().height(300.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            HeadCanvas(level) { commit(it) }
+        }
+
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            LEVELS.forEachIndexed { i, name ->
+                val on = level.roundToInt() == i
+                Box(
+                    Modifier.weight(1f).height(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (on) Brush.verticalGradient(
+                                listOf(Violet.copy(alpha = 0.80f), Violet.copy(alpha = 0.50f))
+                            ) else Brush.verticalGradient(listOf(Surface2, Surface2))
+                        )
+                        .clickable { commit(i.toFloat()) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        name,
+                        style = if (on) T13.copy(color = Color.White, fontWeight = FontWeight.SemiBold) else T13
+                    )
+                }
             }
         }
 
-        Text(HINTS[level.toInt().coerceIn(0, 3)], style = T13,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp).wrapContentPadding())
+        Text(
+            HINTS[level.roundToInt().coerceIn(0, 3)],
+            style = T13,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 26.dp, vertical = 12.dp)
+        )
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.weight(1f))
+
         Box(
-            Modifier.fillMaxWidth().padding(horizontal = 22.dp).height(52.dp)
+            Modifier.fillMaxWidth().padding(horizontal = 24.dp).height(52.dp)
                 .clip(RoundedCornerShape(26.dp))
                 .background(Brush.horizontalGradient(listOf(Violet, Cyan)))
-                .clickable { onPick(level.toInt().coerceIn(0, 3)); onClose() },
+                .clickable { onPick(level.roundToInt().coerceIn(0, 3)); onClose() },
             contentAlignment = Alignment.Center
         ) {
             Text("就这个", style = T15.copy(color = Color(0xFF08060F), fontWeight = FontWeight.Bold))
         }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
     }
 }
-
-private fun Modifier.wrapContentPadding(): Modifier = this
 
 @Composable
 private fun HeadCanvas(level: Float, onChange: (Float) -> Unit) {
     val density = LocalDensity.current
-    var canvasW by remember { mutableFloatStateOf(0f) }
-    val sizeDp = 300.dp
-
-    // 用像素算，避免 dp 换算误差让拖动手感漂
-    val maxOffsetPx = remember(canvasW, density) { with(density) { (sizeDp / 2).toPx() } * 0.54f }
+    var w by remember { mutableFloatStateOf(1f) }
+    val canvasDp = 300.dp
+    val maxOffsetPx = with(density) { (canvasDp / 2).toPx() } * 0.46f
 
     Canvas(
-        Modifier.size(sizeDp)
-            .pointerInput(canvasW, maxOffsetPx) {
+        Modifier.size(canvasDp)
+            .pointerInput(maxOffsetPx) {
                 detectDragGestures(
                     onDragStart = { off ->
-                        val half = canvasW / 2f
-                        val d = abs(off.x - half)
-                        if (maxOffsetPx > 0) onChange(min(3f, d / maxOffsetPx * 3f))
+                        val d = abs(off.x - w / 2f)
+                        onChange(min(3f, d / maxOffsetPx * 3f))
                     },
                     onDrag = { change, _ ->
                         change.consume()
-                        val half = canvasW / 2f
-                        val d = abs(change.position.x - half)
-                        if (maxOffsetPx > 0) onChange(min(3f, d / maxOffsetPx * 3f))
+                        val d = abs(change.position.x - w / 2f)
+                        onChange(min(3f, d / maxOffsetPx * 3f))
                     }
                 )
             }
     ) {
-        canvasW = size.width
+        w = size.width
         val cx = size.width / 2f
         val cy = size.height / 2f
-        val R = min(size.width, size.height) * 0.34f
+        val R = min(size.width, size.height) * 0.27f
 
-        // 一圈很淡的空间暗示
+        // 声场光晕
         for (i in 1..3) {
             drawCircle(
-                color = Violet.copy(alpha = 0.05f + 0.03f * (4 - i)),
-                radius = R * (1.15f + i * 0.26f),
+                color = Violet.copy(alpha = 0.030f + 0.022f * (4 - i)),
+                radius = R * (1.25f + i * 0.32f),
                 center = Offset(cx, cy)
+            )
+        }
+
+        // 耳朵：先画，被头部压住一部分，看起来是长在侧面
+        val earW = R * 0.30f
+        val earH = R * 0.44f
+        for (side in listOf(-1, 1)) {
+            val tl = Offset(cx + side * R * 0.98f - earW / 2, cy - earH / 2)
+            drawOval(color = Surface2, topLeft = tl, size = Size(earW, earH))
+            drawOval(
+                color = Line, topLeft = tl, size = Size(earW, earH),
+                style = Stroke(width = size.width * 0.005f)
             )
         }
 
@@ -141,42 +181,26 @@ private fun HeadCanvas(level: Float, onChange: (Float) -> Unit) {
             color = Line, radius = R, center = Offset(cx, cy),
             style = Stroke(width = size.width * 0.006f)
         )
-
-        // 两只耳朵
-        val earW = R * 0.20f
-        val earH = R * 0.42f
-        drawRoundRect(
-            color = Line, topLeft = Offset(cx - R - earW * 0.35f, cy - earH / 2),
-            size = androidx.compose.ui.geometry.Size(earW, earH),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(earW / 2)
-        )
-        drawRoundRect(
-            color = Line, topLeft = Offset(cx + R - earW * 0.65f, cy - earH / 2),
-            size = androidx.compose.ui.geometry.Size(earW, earH),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(earW / 2)
+        // 鼻尖朝上
+        drawCircle(
+            color = Violet.copy(alpha = 0.38f),
+            radius = R * 0.05f, center = Offset(cx, cy - R * 0.80f)
         )
 
-        // 朝向标记：鼻尖朝上，让人知道这是俯视视角
-        drawCircle(color = Violet.copy(alpha = 0.5f), radius = R * 0.045f, center = Offset(cx, cy - R * 0.86f))
-
-        // 两个声源点，距离 = 宽度
-        val off = maxOffsetPx.coerceAtMost(R * 0.92f) * (level / 3f)
-        val dotR = R * 0.105f
-        listOf(-off to Violet, off to Cyan).forEach { (dx, c) ->
-            val p = Offset(cx + dx, cy)
-            // 光晕
-            drawCircle(color = c.copy(alpha = 0.16f), radius = dotR * 2.6f, center = p)
-            drawCircle(color = c.copy(alpha = 0.35f), radius = dotR * 1.7f, center = p)
-            drawCircle(color = c, radius = dotR, center = p)
-        }
-
-        // 两点之间的连线，直观表示「张开的距离」
+        val off = maxOffsetPx.coerceAtMost(R * 0.86f) * (level / 3f)
         if (off > 0.5f) {
             drawLine(
-                color = Color.White.copy(alpha = 0.18f),
+                color = Color.White.copy(alpha = 0.15f),
                 start = Offset(cx - off, cy), end = Offset(cx + off, cy),
-                strokeWidth = size.width * 0.004f
+                strokeWidth = size.width * 0.005f
             )
+        }
+        val dotR = R * 0.115f
+        for ((dx, c) in listOf(-off to Violet, off to Cyan)) {
+            val p = Offset(cx + dx, cy)
+            drawCircle(color = c.copy(alpha = 0.11f), radius = dotR * 3.0f, center = p)
+            drawCircle(color = c.copy(alpha = 0.26f), radius = dotR * 1.9f, center = p)
+            drawCircle(color = c, radius = dotR, center = p)
         }
     }
 }

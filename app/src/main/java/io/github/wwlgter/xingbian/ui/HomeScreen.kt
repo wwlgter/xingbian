@@ -103,6 +103,18 @@ fun HomeScreen(
                 items(picked, key = { it.path() }) { it ->
                     PickedRow(it, busy, onRemove)
                 }
+                if (picked.any { (it.meta?.duration ?: 0.0) > 0.0 }) {
+                    item {
+                        val dur = picked.sumOf { it.meta?.duration ?: 0.0 }
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 4.dp, top = 6.dp, bottom = 2.dp)
+                        ) {
+                            Text("总时长 ${fmtDuration(dur)}", style = T11)
+                            Spacer(Modifier.weight(1f))
+                            Text("预计输出 约 ${size(estimateBytes(picked, preset))}", style = T11)
+                        }
+                    }
+                }
                 item {
                     Row(
                         Modifier.fillMaxWidth().padding(vertical = 10.dp)
@@ -129,8 +141,8 @@ fun HomeScreen(
             ) {
                 Column(Modifier.width(40.dp)) { Text("输出", style = T11) }
                 Text(preset.name, style = T15, modifier = Modifier.weight(1f))
-                Text(preset.desc, style = T11, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 130.dp))
+                val est = estimateBytes(picked, preset)
+                if (est > 0) Text("约 ${size(est)}", style = T11.copy(color = Cyan))
                 Text(" ›", style = T15, color = TextLow)
             }
 
@@ -221,3 +233,33 @@ private val TextStyle18 = T13.copy(fontSize = 13.sp, fontWeight = FontWeight.Med
 private val TextStyle26 = T28.copy(fontSize = 26.sp)
 private val TextStyle20 = T20.copy(fontSize = 19.sp)
 private val TextStyle16 = T15.copy(fontSize = 16.sp)
+
+/** 估算输出体积：有码率按码率算，算不出来返回 0（界面就不显示）。 */
+private fun estimateBytes(picked: List<Item>, preset: Presets.Preset): Long {
+    if (picked.isEmpty()) return 0
+    val spec = io.github.wwlgter.xingbian.engine.Spec.audio("", "")
+    runCatching { preset.apply(spec) }.getOrElse { return 0 }
+    if (spec.mode != io.github.wwlgter.xingbian.engine.Spec.Mode.AUDIO) return 0
+    val kbps = spec.bitrateKbps
+    if (kbps <= 0) return 0
+    var secs = 0.0
+    var unknown = 0
+    for (it in picked) {
+        val d = it.meta?.duration ?: 0.0
+        if (d > 0) secs += d else unknown++
+    }
+    if (secs <= 0) return 0
+    // 未知时长的按「已知的平均值」估，误差不至于太离谱
+    if (unknown > 0) {
+        val known = picked.count { (it.meta?.duration ?: 0.0) > 0.0 }
+        if (known > 0) secs = secs / known * picked.size
+    }
+    return (kbps * 1000.0 / 8.0 * secs).toLong()
+}
+
+private fun fmtDuration(sec: Double): String {
+    val s = sec.toLong()
+    if (s >= 3600) return "${s / 3600} 小时 ${(s % 3600) / 60} 分"
+    if (s >= 60) return "${s / 60} 分 ${s % 60} 秒"
+    return "${s} 秒"
+}

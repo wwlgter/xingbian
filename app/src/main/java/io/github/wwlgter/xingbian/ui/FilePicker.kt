@@ -143,8 +143,18 @@ fun FilePicker(
                 items(media, key = { it.path }) { m ->
                     val on = picked.containsKey(m.path)
                     MediaRow(m, on) {
-                        picked = if (on) picked - m.path
-                        else picked + (m.path to Item.ofFile(File(m.path)))
+                        if (on) {
+                            picked = picked - m.path
+                        } else {
+                            val item = Item.ofFile(File(m.path))
+                            // 把时长带过去，首页才能算「预计输出多大」
+                            if (m.durationMs > 0) {
+                                val meta = io.github.wwlgter.xingbian.model.MediaMeta()
+                                meta.duration = m.durationMs / 1000.0
+                                item.meta = meta
+                            }
+                            picked = picked + (m.path to item)
+                        }
                     }
                 }
             }
@@ -349,10 +359,7 @@ private fun FolderBrowser(picked: Map<String, Item>, setPicked: (Map<String, Ite
                             if (it.isDir) {
                                 it.file?.let { f -> if (f.canRead()) dir = f }
                             } else {
-                                setPicked(
-                                    if (on) picked - it.path()
-                                    else picked + (it.path() to it)
-                                )
+                                setPicked(if (on) picked - it.path() else picked + (it.path() to it))
                             }
                         }
                         .padding(horizontal = 16.dp, vertical = 11.dp),

@@ -24,11 +24,18 @@ class ScreenshotTest {
     )
 
     /** 只为了渲染界面：造一个带真实大小的假文件，不走 IO。 */
-    private fun fake(name: String, mb: Long): Item =
-        Item.ofUri(
+    private fun fake(name: String, mb: Long, secs: Double = 0.0): Item {
+        val it = Item.ofUri(
             android.net.Uri.parse("file:///sdcard/Download/$name"),
             name, mb * 1024 * 1024, System.currentTimeMillis()
         )
+        if (secs > 0) {
+            val m = io.github.wwlgter.xingbian.model.MediaMeta()
+            m.duration = secs
+            it.meta = m
+        }
+        return it
+    }
 
     @Test
     fun `首页 空状态`() {
@@ -51,9 +58,9 @@ class ScreenshotTest {
             XingTheme {
                 HomeScreen(
                     picked = listOf(
-                        fake("午夜耳语-第03集.mp4", 420),
-                        fake("雨声录制-立体声.wav", 88),
-                        fake("翻书声素材.m4a", 12)
+                        fake("午夜耳语-第03集.mp4", 420, 1920.0),
+                        fake("雨声录制-立体声.wav", 88, 300.0),
+                        fake("翻书声素材.m4a", 12, 45.0)
                     ),
                     preset = Presets.byId("asmr-surround")!!,
                     surround = 2,

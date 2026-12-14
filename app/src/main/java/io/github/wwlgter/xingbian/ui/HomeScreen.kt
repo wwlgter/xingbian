@@ -128,6 +128,7 @@ fun HomeScreen(
                         Text("＋ 再加几个", style = T13.copy(color = Violet))
                     }
                 }
+                item { WhatWillHappen(preset, surround) }
             }
         }
 
@@ -260,4 +261,49 @@ private fun fmtDuration(sec: Double): String {
     if (s >= 3600) return "${s / 3600} 小时 ${(s % 3600) / 60} 分"
     if (s >= 60) return "${s / 60} 分 ${s % 60} 秒"
     return "${s} 秒"
+}
+
+/**
+ * 「这次会做什么」：把预设实际会执行的步骤列出来。
+ * 用户不用点开预设详情也能知道会发生什么，顺便把列表下方的空白填了。
+ */
+@Composable
+private fun WhatWillHappen(preset: Presets.Preset, surround: Int) {
+    val steps = remember(preset.id, surround) { describeSteps(preset, surround) }
+    if (steps.isEmpty()) return
+    Column(
+        Modifier.fillMaxWidth().padding(top = 14.dp)
+            .clip(RoundedCornerShape(14.dp)).background(Surface.copy(alpha = 0.55f))
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Text("这次会做", style = T11.copy(color = TextLow))
+        Spacer(Modifier.height(8.dp))
+        steps.forEach { st ->
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
+                Box(Modifier.size(4.dp).clip(RoundedCornerShape(2.dp)).background(Violet.copy(alpha = 0.7f)))
+                Spacer(Modifier.width(9.dp))
+                Text(st, style = T13)
+            }
+        }
+    }
+}
+
+private fun describeSteps(preset: Presets.Preset, surround: Int): List<String> {
+    val spec = io.github.wwlgter.xingbian.engine.Spec.audio("", "")
+    runCatching { preset.apply(spec) }.getOrElse { return emptyList() }
+    val out = ArrayList<String>(5)
+    if (spec.sampleRate == 0) out.add("采样率跟源保持一致")
+    if (spec.denoise) out.add("压掉底噪")
+    if (spec.loudnorm) out.add("音量统一到 ${spec.targetLufs} LUFS")
+    if (spec.channels == 1) out.add("转成单声道")
+    if (spec.channels == 2) out.add("转成立体声")
+    when (surround) {
+        1 -> out.add("声场轻微张开")
+        2 -> out.add("声场加宽 + 补响度")
+        3 -> out.add("声场拉到最宽 + 补响度")
+    }
+    if (spec.bassDb != 0) out.add("低频 ${if (spec.bassDb > 0) "+" else ""}${spec.bassDb} dB")
+    if (spec.trebleDb != 0) out.add("高频 ${if (spec.trebleDb > 0) "+" else ""}${spec.trebleDb} dB")
+    if (spec.tempo != 1.0) out.add("速度 ${spec.tempo}x")
+    return out
 }

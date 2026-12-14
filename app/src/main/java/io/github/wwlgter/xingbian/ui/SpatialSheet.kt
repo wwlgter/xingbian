@@ -65,7 +65,7 @@ fun SpatialSheet(
     }
 
     Column(
-        Modifier.fillMaxHeight(0.8f).fillMaxWidth()
+        Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
             .background(Surface)
     ) {
@@ -121,7 +121,7 @@ fun SpatialSheet(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 26.dp, vertical = 12.dp)
         )
 
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(10.dp))
 
         // 试听：真的渲染前 20 秒出来播，听到的就是成品效果
         val canPreview = !previewPath.isNullOrBlank()

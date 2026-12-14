@@ -6,7 +6,6 @@ import io.github.wwlgter.xingbian.engine.Presets
 import io.github.wwlgter.xingbian.model.Item
 import org.junit.Rule
 import org.junit.Test
-import java.io.File
 
 /**
  * 把每个界面渲染成 PNG。
@@ -18,20 +17,18 @@ class ScreenshotTest {
 
     @get:Rule
     val paparazzi = Paparazzi(
-        deviceConfig = DeviceConfig(2400, 1080, 420, "xxxhdpi"),
+        // 1080×2400，跟用户那台一致。Paparazzi 的 DeviceConfig 用预置机型改尺寸更稳。
+        deviceConfig = DeviceConfig.PIXEL_5.copy(screenHeight = 2400),
         theme = "android:Theme.Material.NoActionBar",
         showSystemUi = false
     )
 
-    private fun fake(name: String, mb: Long): Item {
-        val f = File("/sdcard/Download/$name")
-        // 只是为了渲染：Item 的字段是只读的，用反射塞进 size
-        val it = Item.ofFile(f)
-        val fld = Item::class.java.getDeclaredField("size")
-        fld.isAccessible = true
-        fld.setLong(it, mb * 1024 * 1024)
-        return it
-    }
+    /** 只为了渲染界面：造一个带真实大小的假文件，不走 IO。 */
+    private fun fake(name: String, mb: Long): Item =
+        Item.ofUri(
+            android.net.Uri.parse("file:///sdcard/Download/$name"),
+            name, mb * 1024 * 1024, System.currentTimeMillis()
+        )
 
     @Test
     fun `首页 空状态`() {

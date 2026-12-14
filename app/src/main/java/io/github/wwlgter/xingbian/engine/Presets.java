@@ -14,6 +14,10 @@ public final class Presets {
 
     public static final class Preset {
         public final String id, name, desc;
+        /** 这个预设产出什么：音频 / 视频 / 图片 / 只换容器。
+         *  以前靠「套一遍再看 mode」猜，但 apply() 根本不动 mode，所以视频和图片预设
+         *  一直是按音频模式跑的——等于从没生效过。这里把模式显式写死。 */
+        public final Spec.Mode mode;
 
         /** 内置预设的套用逻辑；用公开构造器建的 Preset 没有这个。 */
         private final Applier applier;
@@ -23,13 +27,15 @@ public final class Presets {
             this.id = id;
             this.name = name;
             this.desc = desc;
+            this.mode = Spec.Mode.AUDIO;
             this.applier = null;
         }
 
-        private Preset(String id, String name, String desc, Applier applier) {
+        private Preset(String id, String name, String desc, Spec.Mode mode, Applier applier) {
             this.id = id;
             this.name = name;
             this.desc = desc;
+            this.mode = mode;
             this.applier = applier;
         }
 
@@ -52,7 +58,7 @@ public final class Presets {
     private static final Preset[] ITEMS = new Preset[] {
         new Preset("asmr-voice", "ASMR 人声",
             "人声清楚、底噪干净，文件不大",
-            new Applier() { public void apply(Spec s) {
+            Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
                 s.audioCodec = "libmp3lame";
                 s.bitrateKbps = 192;
                 s.vbrQuality = -1;
@@ -71,7 +77,7 @@ public final class Presets {
 
         new Preset("asmr-surround", "ASMR 环绕",
             "声音从耳边展开，有包围感",
-            new Applier() { public void apply(Spec s) {
+            Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
                 s.audioCodec = "libmp3lame";
                 s.bitrateKbps = 256;
                 s.vbrQuality = -1;
@@ -91,7 +97,7 @@ public final class Presets {
 
         new Preset("asmr-wide", "ASMR 超宽",
             "左右拉得很开，敲击、翻书更立体",
-            new Applier() { public void apply(Spec s) {
+            Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
                 s.audioCodec = "libmp3lame";
                 s.bitrateKbps = 256;
                 s.vbrQuality = -1;
@@ -109,7 +115,7 @@ public final class Presets {
 
         new Preset("asmr-binaural", "ASMR 双耳",
             "细节最多，发烧友向",
-            new Applier() { public void apply(Spec s) {
+            Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
                 s.audioCodec = "libmp3lame";
                 s.bitrateKbps = 320;
                 s.vbrQuality = -1;
@@ -126,7 +132,7 @@ public final class Presets {
 
         new Preset("podcast", "播客",
             "对谈直接能发，不用再调音量",
-            new Applier() { public void apply(Spec s) {
+            Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
                 s.audioCodec = "libmp3lame";
                 s.bitrateKbps = 128;
                 s.vbrQuality = -1;
@@ -145,7 +151,7 @@ public final class Presets {
 
         new Preset("music-hifi", "音乐高保真",
             "原汁原味，不动动态",
-            new Applier() { public void apply(Spec s) {
+            Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
                 s.audioCodec = "libmp3lame";
                 s.bitrateKbps = 320;
                 s.vbrQuality = -1;
@@ -164,7 +170,7 @@ public final class Presets {
 
         new Preset("audiobook", "有声书",
             "长章节省空间，通勤听够用",
-            new Applier() { public void apply(Spec s) {
+            Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
                 s.audioCodec = "libmp3lame";
                 s.bitrateKbps = 64;
                 s.vbrQuality = -1;
@@ -183,7 +189,7 @@ public final class Presets {
 
         new Preset("ringtone", "手机铃声",
             "取前 30 秒，结尾自动淡出",
-            new Applier() { public void apply(Spec s) {
+            Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
                 s.audioCodec = "libmp3lame";
                 s.bitrateKbps = 128;
                 s.vbrQuality = -1;
@@ -204,7 +210,7 @@ public final class Presets {
 
         new Preset("lossless-wav", "无损 WAV",
             "一点不压，无损",
-            new Applier() { public void apply(Spec s) {
+            Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
                 s.audioCodec = "pcm_s16le";
                 s.bitrateKbps = 0;
                 s.vbrQuality = -1;
@@ -223,7 +229,7 @@ public final class Presets {
 
         new Preset("video-mp4-1080p", "MP4 1080p",
             "1080p 高清，能直接发",
-            new Applier() { public void apply(Spec s) {
+            Spec.Mode.VIDEO, new Applier() { public void apply(Spec s) {
                 s.videoCodec = "libx264";
                 s.crf = 23;
                 s.preset = "medium";
@@ -242,7 +248,7 @@ public final class Presets {
 
         new Preset("video-mp4-720p", "MP4 720p",
             "720p 省空间，发得出去",
-            new Applier() { public void apply(Spec s) {
+            Spec.Mode.VIDEO, new Applier() { public void apply(Spec s) {
                 s.videoCodec = "libx264";
                 s.crf = 26;
                 s.preset = "medium";
@@ -261,13 +267,14 @@ public final class Presets {
 
         new Preset("video-copy-remux", "视频原样封装",
             "不重编码，几秒完事，画质不掉",
-            new Applier() { public void apply(Spec s) {
-                s.videoCodec = "copy";
+            Spec.Mode.REMUX, new Applier() { public void apply(Spec s) {
+                // REMUX 本身就是 -c copy，不能再写编码器：写了会被跨模式校验拦下来
+                s.videoCodec = null;
                 s.crf = -1;
                 s.preset = null;
                 s.scaleHeight = 0;
                 s.fps = 0;
-                s.audioCodec = "copy";
+                s.audioCodec = null;
                 s.bitrateKbps = 0;
                 s.vbrQuality = -1;
                 s.sampleRate = 0;
@@ -280,7 +287,7 @@ public final class Presets {
 
         new Preset("image-jpg", "JPG 图片",
             "画质够好，体积小",
-            new Applier() { public void apply(Spec s) {
+            Spec.Mode.IMAGE, new Applier() { public void apply(Spec s) {
                 s.imageCodec = "mjpeg";
                 s.quality = 85;
                 s.maxSide = 1920;
@@ -288,7 +295,7 @@ public final class Presets {
 
         new Preset("image-webp", "WebP 图片",
             "同画质下比 JPG 更小",
-            new Applier() { public void apply(Spec s) {
+            Spec.Mode.IMAGE, new Applier() { public void apply(Spec s) {
                 s.imageCodec = "libwebp";
                 s.quality = 80;
                 s.maxSide = 1920;

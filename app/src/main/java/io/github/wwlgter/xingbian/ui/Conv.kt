@@ -31,16 +31,17 @@ fun outExt(s: Spec): String = when (s.mode) {
 }
 
 /** 一个预设能接哪些文件。 */
-fun accepts(preset: Presets.Preset, item: Item): Boolean {
-    val probe = Spec.audio("", "")
-    return try {
-        preset.apply(probe)
-        when (probe.mode) {
-            Spec.Mode.VIDEO, Spec.Mode.REMUX -> item.kind() != Item.Kind.IMAGE
-            Spec.Mode.IMAGE -> item.kind() == Item.Kind.IMAGE
-            else -> item.kind() != Item.Kind.IMAGE
-        }
-    } catch (e: Exception) { true }
+fun accepts(preset: Presets.Preset, item: Item): Boolean = when (preset.mode) {
+    Spec.Mode.IMAGE -> item.kind() == Item.Kind.IMAGE
+    else -> item.kind() != Item.Kind.IMAGE
+}
+
+/** 按预设的模式建对应的 Spec。模式写错会导致 build() 报跨模式错误。 */
+private fun specFor(mode: Spec.Mode, input: String): Spec = when (mode) {
+    Spec.Mode.VIDEO -> Spec.video(input, "")
+    Spec.Mode.IMAGE -> Spec.image(input, "")
+    Spec.Mode.REMUX -> Spec.remux(input, "")
+    else -> Spec.audio(input, "")
 }
 
 fun buildTasks(ctx: Context, items: List<Item>, preset: Presets.Preset, surround: Int): Pair<List<Task>, String?> {
@@ -51,7 +52,7 @@ fun buildTasks(ctx: Context, items: List<Item>, preset: Presets.Preset, surround
     val out = ArrayList<Task>()
     val seq = System.currentTimeMillis()
     items.forEachIndexed { i, it ->
-        val spec = Spec.audio(it.path(), "")
+        val spec = specFor(preset.mode, it.path())
         preset.apply(spec)
         spec.surround = surround
         spec.threads = prefs.threads()

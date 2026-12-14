@@ -319,16 +319,23 @@ public class EngineTest {
     static String o(String name) { return OUT + "/" + name; }
 
     static Spec preset(String id, String in, String out) {
-        Spec s;
-        if (id.startsWith("video-")) s = Spec.video(in, out);
-        else if (id.startsWith("image-")) s = Spec.image(in, out);
-        else s = Spec.audio(in, out);
         Presets.Preset p = Presets.byId(id);
         check(p != null, "找不到预设 " + id);
+        Spec s = specOfMode(p.mode, in, out);
         p.apply(s);
         s.input = in;
         s.output = out;
         return s;
+    }
+
+    /** 按模式建对应的 Spec —— 以前靠 id 前缀猜，换容器预设会被当成 VIDEO。 */
+    static Spec specOfMode(Spec.Mode mode, String in, String out) {
+        switch (mode) {
+            case VIDEO: return Spec.video(in, out);
+            case IMAGE: return Spec.image(in, out);
+            case REMUX: return Spec.remux(in, out);
+            default: return Spec.audio(in, out);
+        }
     }
 
     /** 带 MediaInfo 的 Spec（淡出、loudnorm 收尾采样率都靠它）。 */
@@ -929,6 +936,43 @@ public class EngineTest {
             }
         }});
 
+        // 以前 Preset 没有 mode 字段，UI 靠「套一遍再看 spec.mode」猜产出类型，
+        // 但 apply() 根本不动 mode —— 结果视频/图片预设全按音频跑，等于从来没生效过。
+        t("预设声明了正确的产出类型，且能真的跑出对应容器", new Body() { public void run() throws Exception {
+            java.util.Map<String, Spec.Mode> expect = new java.util.HashMap<String, Spec.Mode>();
+            expect.put("video-mp4-1080p", Spec.Mode.VIDEO);
+            expect.put("video-mp4-720p", Spec.Mode.VIDEO);
+            expect.put("video-copy-remux", Spec.Mode.REMUX);
+            expect.put("image-jpg", Spec.Mode.IMAGE);
+            expect.put("image-webp", Spec.Mode.IMAGE);
+            for (Presets.Preset p : Presets.all()) {
+                Spec.Mode want = expect.containsKey(p.id) ? expect.get(p.id) : Spec.Mode.AUDIO;
+                eq(p.mode, want, p.id + " 的产出类型");
+            }
+            // 视频预设真的产出 mp4
+            String vout = o("m_video.mp4");
+            Spec vs = Spec.video(m("stereo48_av.mp4"), vout);
+            Presets.byId("video-mp4-720p").apply(vs);
+            ffmpeg(vs, vout); nonEmpty(vout); decodeClean(vout);
+            MediaInfo vi = probe(vout);
+            check(vi.hasVideo, "视频预设没产出视频轨");
+            check(vi.height <= 720, "720p 预设没缩到 720，实际高 " + vi.height);
+            // 图片预设真的产出 jpg
+            String iout = o("m_image.jpg");
+            Spec is = Spec.image(m("photo_2000x1500.png"), iout);
+            Presets.byId("image-jpg").apply(is);
+            ffmpeg(is, iout); nonEmpty(iout); decodeClean(iout);
+            MediaInfo ii = probe(iout);
+            eq(ii.videoCodec, "mjpeg", "图片编码");
+            check(Math.max(ii.width, ii.height) <= 1920, "最长边没压到 1920，实际 " + Math.max(ii.width, ii.height));
+            // 换容器预设真的不重编码
+            String rout = o("m_remux.mkv");
+            Spec rs = Spec.remux(m("stereo48_av.mp4"), rout);
+            Presets.byId("video-copy-remux").apply(rs);
+            ffmpeg(rs, rout); nonEmpty(rout); decodeClean(rout);
+            check(probe(rout).hasVideo, "换容器后丢了视频轨");
+        }});
+
         t("AUDIO 元数据 title/artist/album 写入", new Body() { public void run() throws Exception {
             String out = o("a_meta.mp3");
             Spec s = Spec.audio(SRC, out);
@@ -1453,11 +1497,16 @@ public class EngineTest {
             for (Presets.Preset p : Presets.all()) {
                 Spec s;
                 String out;
-                if (p.id.startsWith("video-")) { s = Spec.video(m("stereo48_av.mp4"), out = o("x.mp4")); }
-                else if (p.id.equals("image-jpg")) { s = Spec.image(m("photo_2000x1500.png"), out = o("x.jpg")); }
-                else if (p.id.equals("image-webp")) { s = Spec.image(m("photo_2000x1500.png"), out = o("x.webp")); }
-                else if (p.id.equals("lossless-wav")) { s = Spec.audio(m("stereo48_av.mp4"), out = o("x.wav")); }
-                else { s = Spec.audio(m("stereo48_av.mp4"), out = o("x.mp3")); }
+                String ext;
+                switch (p.mode) {
+                    case VIDEO: ext = ".mp4"; break;
+                    case IMAGE: ext = ".jpg"; break;
+                    case REMUX: ext = ".mkv"; break;
+                    default: ext = p.id.equals("lossless-wav") ? ".wav" : ".mp3"; break;
+                }
+                String in = p.mode == Spec.Mode.IMAGE ? m("photo_2000x1500.png") : m("stereo48_av.mp4");
+                out = o("x" + ext);
+                s = specOfMode(p.mode, in, out);
                 p.apply(s);
                 try {
                     FfmpegArgs.build(s);

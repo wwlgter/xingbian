@@ -30,8 +30,19 @@ fun TasksScreen(tasks: List<Task>, onCancel: (Task) -> Unit, onOpen: (Task) -> U
         }
 
         if (tasks.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("还没有任务", style = T13)
+            Column(
+                Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    Modifier.size(64.dp).clip(RoundedCornerShape(32.dp)).background(Surface2),
+                    contentAlignment = Alignment.Center
+                ) { Text("⇢", style = T20.copy(color = TextLow)) }
+                Spacer(Modifier.height(14.dp))
+                Text("还没有转换任务", style = T15)
+                Spacer(Modifier.height(5.dp))
+                Text("回「转换」页选好文件后开始", style = T11)
             }
         } else {
             LazyColumn(Modifier.fillMaxSize()) {

@@ -13,12 +13,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.wwlgter.xingbian.engine.Presets
 import io.github.wwlgter.xingbian.model.Item
 
 private val SURROUND_NAMES = listOf("关", "轻微", "加宽", "很宽")
+private val SURROUND_HINT = listOf(
+    "保持原样",
+    "轻微张开，耳机上更自然",
+    "左右明显拉开，外放也听得出",
+    "最宽，敲击、翻书最明显"
+)
 
 @Composable
 fun HomeScreen(
@@ -32,112 +41,183 @@ fun HomeScreen(
     onSurround: (Int) -> Unit,
     onStart: () -> Unit
 ) {
+    val total = picked.sumOf { it.size }
+    val empty = picked.isEmpty()
+    val idle = empty || busy
+
     Column(Modifier.fillMaxSize().background(Bg)) {
-        Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 18.dp)) {
-            Spacer(Modifier.height(18.dp))
-            Text("形变", style = T28)
-            Spacer(Modifier.height(16.dp))
 
-            if (picked.isEmpty()) {
-                Box(
-                    Modifier.fillMaxWidth().height(220.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Surface)
-                        .border(1.dp, Line, RoundedCornerShape(20.dp))
-                        .clickable { onPick() },
-                    contentAlignment = Alignment.Center
+        // ── 顶栏：标题小、状态大，一眼知道现在什么情况
+        Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 6.dp)) {
+            Text("形变", style = TextStyle18.copy(letterSpacing = 3.sp, color = TextLow))
+            Spacer(Modifier.height(6.dp))
+            Text(
+                when {
+                    busy -> "正在转换…"
+                    empty -> "选一个文件开始"
+                    else -> "${picked.size} 个文件 · ${size(total)}"
+                },
+                style = TextStyle26
+            )
+            Spacer(Modifier.height(14.dp))
+            // 一条渐变的细线当分隔，比留白更有存在感
+            Box(
+                Modifier.fillMaxWidth().height(1.dp)
+                    .background(Brush.horizontalGradient(listOf(Violet, Cyan, Color.Transparent)))
+            )
+        }
+
+        // ── 中间：空状态是选文件大卡片，有文件时是列表。都吃掉剩余高度
+        if (empty) {
+            Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp)) {
+                Column(
+                    Modifier.fillMaxSize()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Brush.linearGradient(listOf(Surface, Surface2)))
+                        .border(1.dp, Line, RoundedCornerShape(24.dp))
+                        .clickable(enabled = !busy) { onPick() },
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("＋", style = T28, color = Violet)
-                        Spacer(Modifier.height(8.dp))
-                        Text("选文件", style = T15)
-                        Spacer(Modifier.height(4.dp))
-                        Text("视频 · 音频 · 图片", style = T11)
+                    // 渐变圆环 + 加号，比一个字符「＋」更有分量
+                    Box(
+                        Modifier.size(76.dp).clip(RoundedCornerShape(38.dp))
+                            .background(Brush.linearGradient(listOf(Violet.copy(alpha = 0.22f), Cyan.copy(alpha = 0.16f))))
+                            .border(1.5.dp, Brush.linearGradient(listOf(Violet, Cyan)), RoundedCornerShape(38.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("＋", fontSize = 34.sp, color = Violet, fontWeight = FontWeight.Light)
                     }
+                    Spacer(Modifier.height(18.dp))
+                    Text("选文件", style = TextStyle20)
+                    Spacer(Modifier.height(6.dp))
+                    Text("视频 · 音频 · 图片，可多选", style = T13)
                 }
-            } else {
-                LazyColumn(Modifier.weight(1f)) {
-                    items(picked, key = { it.path() }) { it ->
-                        Row(
-                            Modifier.fillMaxWidth().padding(vertical = 5.dp)
-                                .clip(RoundedCornerShape(12.dp)).background(Surface)
-                                .padding(horizontal = 14.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(it.name, style = T15, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${size(it.size)} · ${it.ext().uppercase()}", style = T11)
-                            }
-                            Text("移除", style = T11, color = TextLow,
-                                modifier = Modifier.clickable { onRemove(it) }.padding(6.dp))
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Text("继续加文件", style = T13, color = Violet,
-                    modifier = Modifier.clickable { onPick() }.padding(vertical = 6.dp))
             }
-
-            Spacer(Modifier.height(16.dp))
-
-            // 输出
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Surface)
-                    .clickable { onOpenPreset() }.padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
+        } else {
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+                contentPadding = PaddingValues(vertical = 10.dp)
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text("输出", style = T11)
-                    Spacer(Modifier.height(2.dp))
-                    Text(preset.name, style = T15)
+                items(picked, key = { it.path() }) { it ->
+                    PickedRow(it, busy, onRemove)
                 }
-                Text("›", style = T20, color = TextLow)
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            // 空间感
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Surface)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("空间感", style = T13, modifier = Modifier.width(58.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SURROUND_NAMES.forEachIndexed { i, n ->
-                        val on = i == surround
-                        Box(
-                            Modifier.clip(RoundedCornerShape(16.dp))
-                                .background(if (on) Violet else Surface2)
-                                .clickable { onSurround(i) }
-                                .padding(horizontal = 13.dp, vertical = 7.dp)
-                        ) { Text(n, style = if (on) T13.copy(color = androidx.compose.ui.graphics.Color.White) else T13) }
+                item {
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 10.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(1.dp, Line, RoundedCornerShape(12.dp))
+                            .clickable(enabled = !busy) { onPick() }
+                            .padding(vertical = 12.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("＋ 再加几个", style = T13.copy(color = Violet))
                     }
                 }
             }
         }
 
-        // 底部主按钮
-        val idle = picked.isEmpty() || busy
-        val btnBrush: Brush = if (idle) Brush.horizontalGradient(listOf(Surface2, Surface2))
-                              else Brush.horizontalGradient(listOf(Violet, Cyan))
-        Box(Modifier.fillMaxWidth().padding(18.dp)) {
+        // ── 底部：输出 + 空间感 + 主按钮，贴着底边走
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surface)
+                    .clickable(enabled = !busy) { onOpenPreset() }
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.width(40.dp)) { Text("输出", style = T11) }
+                Text(preset.name, style = T15, modifier = Modifier.weight(1f))
+                Text(preset.desc, style = T11, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 130.dp))
+                Text(" ›", style = T15, color = TextLow)
+            }
+
+            Spacer(Modifier.height(9.dp))
+
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surface)
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("空间感", style = T11, modifier = Modifier.width(52.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        SURROUND_NAMES.forEachIndexed { i, n ->
+                            val on = i == surround
+                            Box(
+                                Modifier.clip(RoundedCornerShape(15.dp))
+                                    .background(if (on) Violet else Surface2)
+                                    .clickable(enabled = !busy) { onSurround(i) }
+                                    .padding(horizontal = 13.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    n,
+                                    style = if (on) T13.copy(color = Color(0xFF0C0A18), fontWeight = FontWeight.SemiBold) else T13
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(7.dp))
+                Text(SURROUND_HINT[surround.coerceIn(0, 3)], style = T11)
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            val brush: Brush = if (idle) Brush.horizontalGradient(listOf(Surface2, Surface2))
+                               else Brush.horizontalGradient(listOf(Violet, Cyan))
             Box(
                 Modifier.fillMaxWidth().height(54.dp)
                     .clip(RoundedCornerShape(27.dp))
-                    .background(btnBrush)
+                    .background(brush)
                     .clickable(enabled = !idle) { onStart() },
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     when {
                         busy -> "转换中…"
-                        picked.isEmpty() -> "选文件后开始"
-                        else -> "开始转换（${picked.size} 个）"
+                        empty -> "选文件后开始"
+                        else -> "开始转换"
                     },
-                    style = T15.copy(color = if (picked.isEmpty() || busy) TextLow else androidx.compose.ui.graphics.Color(0xFF0C0A18))
+                    style = TextStyle16.copy(
+                        color = if (idle) TextLow else Color(0xFF08060F),
+                        fontWeight = FontWeight.Bold
+                    )
                 )
             }
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
+
+@Composable
+private fun PickedRow(it: Item, busy: Boolean, onRemove: (Item) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Surface)
+            .padding(9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        FileThumb(path = it.path(), ext = it.ext(), size = 44.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(it.name, style = T15, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(3.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                KindDot(it.ext())
+                Spacer(Modifier.width(6.dp))
+                Text("${size(it.size)} · ${it.ext().uppercase()}", style = T11)
+            }
+        }
+        Text(
+            "✕", style = T13.copy(color = TextLow),
+            modifier = Modifier.clickable(enabled = !busy) { onRemove(it) }.padding(10.dp)
+        )
+    }
+}
+
+// 本页专用字号，避免和全局 T 系列混用导致层级混乱
+private val TextStyle18 = T13.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium)
+private val TextStyle26 = T28.copy(fontSize = 26.sp)
+private val TextStyle20 = T20.copy(fontSize = 19.sp)
+private val TextStyle16 = T15.copy(fontSize = 16.sp)

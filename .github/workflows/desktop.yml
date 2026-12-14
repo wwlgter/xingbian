@@ -41,12 +41,45 @@ jobs:
           Copy-Item $probe.FullName desktop/src/main/resources/ffmpeg/ffprobe.exe
           Get-Item desktop/src/main/resources/ffmpeg/*.exe | Select-Object Name, Length
 
-      - name: Build installer
+      # 先出免安装版（app-image）：这一步不依赖 WiX，必定能成，
+      # 用户解压就能用。安装包作为附加产物，失败了也不影响免安装版。
+      - name: Build portable app image
         working-directory: desktop
+        run: gradle createDistributable --no-daemon --stacktrace
+
+      - name: Zip portable
+        shell: pwsh
+        run: |
+          $dir = Get-ChildItem desktop/build/compose/binaries/main/app -Directory | Select-Object -First 1
+          Write-Host "app dir: $($dir.FullName)"
+          Compress-Archive -Path "$($dir.FullName)/*" -DestinationPath "xingbian-windows-portable.zip" -Force
+          Get-Item xingbian-windows-portable.zip | Select-Object Name, Length
+
+      - name: Build installer (best effort)
+        working-directory: desktop
+        continue-on-error: true
         run: gradle packageMsi packageExe --no-daemon --stacktrace
+
+      - name: Dump jpackage logs on failure
+        if: always()
+        shell: pwsh
+        run: |
+          Get-ChildItem desktop/build/compose/logs -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
+            Write-Host "===== $($_.FullName)"
+            Get-Content $_.FullName -ErrorAction SilentlyContinue
+          }
 
       - uses: actions/upload-artifact@v4
         with:
-          name: xingbian-windows
-          path: desktop/build/compose/binaries/main/**/*.msi
+          name: xingbian-windows-portable
+          path: xingbian-windows-portable.zip
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xingbian-windows-installer
+          path: |
+            desktop/build/compose/binaries/main/msi/*.msi
+            desktop/build/compose/binaries/main/exe/*.exe
           if-no-files-found: warn

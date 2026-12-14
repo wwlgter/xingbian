@@ -1,0 +1,23 @@
+asmr-voice	/root/asmr-app/engine-test/media/stereo48k.mp4	/root/asmr-app/engine-test/out/asmr-voice.mp3	asmr-voice
+asmr-stereo	/root/asmr-app/engine-test/media/stereo48k.mp4	/root/asmr-app/engine-test/out/asmr-stereo.mp3	asmr-stereo
+music-hifi	/root/asmr-app/engine-test/media/stereo48k.mp4	/root/asmr-app/engine-test/out/music.mp3	music-hifi
+podcast	/root/asmr-app/engine-test/media/mono44k.mp4	/root/asmr-app/engine-test/out/podcast.mp3	podcast
+audiobook	/root/asmr-app/engine-test/media/audio.m4a	/root/asmr-app/engine-test/out/audiobook.mp3	audiobook
+lossless-flac	/root/asmr-app/engine-test/media/stereo48k.mp4	/root/asmr-app/engine-test/out/lossless.flac	lossless-flac
+lossless-wav	/root/asmr-app/engine-test/media/stereo48k.mp4	/root/asmr-app/engine-test/out/lossless.wav	lossless-wav
+voice-m4a	/root/asmr-app/engine-test/media/stereo48k.mp4	/root/asmr-app/engine-test/out/voice.m4a	voice-m4a
+ringtone	/root/asmr-app/engine-test/media/stereo48k.mp4	/root/asmr-app/engine-test/out/ringtone.mp3	ringtone	dur=6
+surround6-to-stereo	/root/asmr-app/engine-test/media/surround6ch.flac	/root/asmr-app/engine-test/out/s6.mp3	spec	codec=libmp3lame	br=192	ch=2
+opus-48k	/root/asmr-app/engine-test/media/stereo48k.mp4	/root/asmr-app/engine-test/out/opus48.opus	spec	codec=libopus	br=128	sr=48000
+vbr-v2	/root/asmr-app/engine-test/media/stereo48k.mp4	/root/asmr-app/engine-test/out/vbr.mp3	spec	codec=libmp3lame	vbr=2
+all-effects	/root/asmr-app/engine-test/media/stereo48k.mp4	/root/asmr-app/engine-test/out/fx.mp3	spec	codec=libmp3lame	br=192	denoise=1	nr=20	loud=1	lufs=-16	bass=4	treble=3	surround=2	gain=2	tempo=1.2	fadein=1	fadeout=1	dur=6
+tempo-slow	/root/asmr-app/engine-test/media/stereo48k.mp4	/root/asmr-app/engine-test/out/slow.mp3	spec	codec=libmp3lame	br=128	tempo=0.6
+video-copy	/root/asmr-app/engine-test/media/stereo48k.mp4	/root/asmr-app/engine-test/out/vcopy.mp4	video-copy
+video-720p	/root/asmr-app/engine-test/media/stereo48k.mp4	/root/asmr-app/engine-test/out/v720.mp4	video-720p
+video-1080p	/root/asmr-app/engine-test/media/stereo48k.mp4	/root/asmr-app/engine-test/out/v1080.mp4	video-1080p
+image-jpg	/root/asmr-app/engine-test/media/big.png	/root/asmr-app/engine-test/out/img.jpg	image-jpg
+image-webp	/root/asmr-app/engine-test/media/big.png	/root/asmr-app/engine-test/out/img.webp	image-webp
+image-png	/root/asmr-app/engine-test/media/plain.jpg	/root/asmr-app/engine-test/out/img.png	image-png
+image-maxside	/root/asmr-app/engine-test/media/big.png	/root/asmr-app/engine-test/out/img-small.jpg	image	icodec=mjpeg	q=90	maxside=1000
+err-opus-44k	/root/asmr-app/engine-test/media/stereo48k.mp4	/root/asmr-app/engine-test/out/x.opus	spec	codec=libopus	sr=44100
+err-tempo	/root/asmr-app/engine-test/media/stereo48k.mp4	/root/asmr-app/engine-test/out/x.mp3	spec	codec=libmp3lame	tempo=3

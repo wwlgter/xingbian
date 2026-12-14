@@ -125,7 +125,7 @@ public final class FfmpegArgs {
      * 没有的环节不进链。
      */
     /** 环绕补偿增益：抵掉加宽造成的单声道抵消（实测 -10.3 dB 那一档）。 */
-    private static final String[] SURROUND_COMP = {"0", "8", "9", "7"};
+    private static final String[] SURROUND_COMP = {"0", "5", "6", "3"};
     /** 环绕早期反射：外放唯一能听出空间感的依据。 */
     private static final String[] SURROUND_ECHO = {
             "",

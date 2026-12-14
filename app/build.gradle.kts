@@ -12,9 +12,11 @@ android {
         applicationId = "io.github.wwlgter.xingbian"
         minSdk = 29
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
-        ndk { abiFilters += listOf("arm64-v8a") }
+        versionCode = 3
+        versionName = "0.3.0"
+        // 三种 ABI 全带上：arm64 是新手机，armeabi-v7a 覆盖老机和廉价机，
+        // x86_64 让模拟器和部分平板能用。ffmpeg-kit 8.x 已经做了 16KB 页对齐。
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
 
     buildTypes {
@@ -48,6 +50,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     debugImplementation("androidx.compose.ui:ui-tooling")
 
-    // ffmpeg-kit 已从 Maven Central 下架，这里放的是本地重打包的 arm64 版
-    implementation(files("libs/ffmpeg-kit-full-gpl-6.0-arm64.aar"))
+    // ffmpeg-kit 原项目 2025-01 归档、4 月从 Maven Central 下架。
+    // 这是社区维护的续作：同包名同 API，只换 groupId；FFmpeg 8.1.9，SDK 35，16KB 页对齐。
+    implementation("dev.ffmpegkit-maintained:ffmpeg-kit-full-gpl:8.1.9")
 }

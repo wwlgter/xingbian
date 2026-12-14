@@ -538,22 +538,23 @@ public class EngineTest {
             eq(i.width, 1440, "宽"); eq(i.height, 1920, "高");
         }});
 
-        // ---- image-webp ----
-        t("preset image-webp × photo_2000x1500.png", new Body() { public void run() throws Exception {
-            String out = o("p_img.webp");
-            Spec s = preset("image-webp", m("photo_2000x1500.png"), out);
+        // ---- image-png（原 WebP 档：ffmpeg-kit 8.1.9 不再打包 libwebp 编码器）----
+        t("preset image-png × photo_2000x1500.png（无损，尺寸不变）", new Body() { public void run() throws Exception {
+            String out = o("p_img.png");
+            Spec s = preset("image-png", m("photo_2000x1500.png"), out);
             ffmpeg(s, out); nonEmpty(out); decodeClean(out);
             MediaInfo i = probe(out);
-            eq(i.videoCodec, "webp", "编码");
-            eq(i.width, 1920, "宽"); eq(i.height, 1440, "高");
+            eq(i.videoCodec, "png", "编码");
+            eq(i.width, 2000, "宽"); eq(i.height, 1500, "高");
         }});
 
-        t("preset image-webp × photo_exif_rot90.jpg（转正后 1440x1920）", new Body() { public void run() throws Exception {
-            String out = o("p_img_rot.webp");
-            Spec s = preset("image-webp", m("photo_exif_rot90.jpg"), out);
+        // PNG 档不缩边（无损就该原样），所以只验证 EXIF 转正：源 2000x1500 旋转 90° → 1500x2000
+        t("preset image-png × photo_exif_rot90.jpg（按 EXIF 转正后 1500x2000，不缩边）", new Body() { public void run() throws Exception {
+            String out = o("p_img_rot.png");
+            Spec s = preset("image-png", m("photo_exif_rot90.jpg"), out);
             ffmpeg(s, out); nonEmpty(out); decodeClean(out);
             MediaInfo i = probe(out);
-            eq(i.width, 1440, "宽"); eq(i.height, 1920, "高");
+            eq(i.width, 1500, "宽"); eq(i.height, 2000, "高");
         }});
 
         // ---- 11 个预设都在，名字中文、desc 非空 ----
@@ -567,7 +568,7 @@ public class EngineTest {
             }
             String[] need = {"asmr-voice", "podcast", "music-hifi", "audiobook", "ringtone",
                     "lossless-wav", "video-mp4-1080p", "video-mp4-720p", "video-copy-remux",
-                    "image-jpg", "image-webp"};
+                    "image-jpg", "image-png"};
             for (String id : need) check(Presets.byId(id) != null, "缺预设 " + id);
         }});
     }
@@ -944,7 +945,7 @@ public class EngineTest {
             expect.put("video-mp4-720p", Spec.Mode.VIDEO);
             expect.put("video-copy-remux", Spec.Mode.REMUX);
             expect.put("image-jpg", Spec.Mode.IMAGE);
-            expect.put("image-webp", Spec.Mode.IMAGE);
+            expect.put("image-png", Spec.Mode.IMAGE);
             for (Presets.Preset p : Presets.all()) {
                 Spec.Mode want = expect.containsKey(p.id) ? expect.get(p.id) : Spec.Mode.AUDIO;
                 eq(p.mode, want, p.id + " 的产出类型");
@@ -1222,14 +1223,14 @@ public class EngineTest {
                     "quality 95 应比 20 大：" + new File(hi).length() + " vs " + new File(lo).length());
         }});
 
-        t("IMAGE quality 映射 webp -q:v（quality 95 比 20 大）", new Body() { public void run() throws Exception {
-            String hi = o("i_w95.webp"), lo = o("i_w20.webp");
-            Spec a = Spec.image(m("photo_2000x1500.png"), hi); a.imageCodec = "libwebp"; a.quality = 95;
-            Spec b = Spec.image(m("photo_2000x1500.png"), lo); b.imageCodec = "libwebp"; b.quality = 20;
-            ffmpeg(a, hi); ffmpeg(b, lo);
-            decodeClean(hi); decodeClean(lo);
-            check(new File(hi).length() > new File(lo).length(),
-                    "quality 95 应比 20 大：" + new File(hi).length() + " vs " + new File(lo).length());
+        t("IMAGE png 无损：产出可解码且体积大于同图 jpg", new Body() { public void run() throws Exception {
+            String png = o("i_lossless.png"), jpg = o("i_lossy.jpg");
+            Spec a = Spec.image(m("photo_2000x1500.png"), png); a.imageCodec = "png";
+            Spec b = Spec.image(m("photo_2000x1500.png"), jpg); b.imageCodec = "mjpeg"; b.quality = 85;
+            ffmpeg(a, png); ffmpeg(b, jpg);
+            decodeClean(png); decodeClean(jpg);
+            check(new File(png).length() > new File(jpg).length(),
+                    "无损 PNG 应比有损 JPG 大：" + new File(png).length() + " vs " + new File(jpg).length());
         }});
 
         t("IMAGE gif", new Body() { public void run() throws Exception {

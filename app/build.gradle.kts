@@ -14,9 +14,12 @@ android {
         targetSdk = 35
         versionCode = 3
         versionName = "0.3.0"
-        // 三种 ABI 全带上：arm64 是新手机，armeabi-v7a 覆盖老机和廉价机，
-        // x86_64 让模拟器和部分平板能用。ffmpeg-kit 8.x 已经做了 16KB 页对齐。
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
+        // ffmpeg-kit 8.1.9 只提供 arm64-v8a 和 x86_64 两种原生库（我解开 AAR 确认过，
+        // 里面只有 jni/arm64-v8a 和 jni/x86_64）。armeabi-v7a 没有对应的 so，
+        // 带上它只会得到一个装了必崩的包，所以不带。
+        //   arm64-v8a  → 2017 年以后几乎所有手机
+        //   x86_64     → 模拟器、Chromebook、Windows 子系统
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
     buildTypes {
@@ -32,6 +35,16 @@ android {
     kotlinOptions { jvmTarget = "17" }
 
     buildFeatures { compose = true }
+
+    // 按 ABI 拆包：每个包只带自己那份 so，体积减半，下载快
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "x86_64")
+            isUniversalApk = false
+        }
+    }
 
     packaging {
         jniLibs { useLegacyPackaging = false }

@@ -293,12 +293,14 @@ public final class Presets {
                 s.maxSide = 1920;
             }}),
 
-        new Preset("image-webp", "WebP 图片",
-            "同画质下比 JPG 更小",
+        // WebP 编码器（libwebp）不在 ffmpeg-kit 8.1.9 的打包列表里 —— 我解包 AAR
+        // 看过 res/raw 下的许可清单，没有 libwebp。WebP 只能读不能写，所以不提供输出。
+        new Preset("image-png", "PNG 图片",
+            "无损，适合截图和带透明的图",
             Spec.Mode.IMAGE, new Applier() { public void apply(Spec s) {
-                s.imageCodec = "libwebp";
-                s.quality = 80;
-                s.maxSide = 1920;
+                s.imageCodec = "png";
+                s.quality = 100;
+                s.maxSide = 0;
             }})
     };
 

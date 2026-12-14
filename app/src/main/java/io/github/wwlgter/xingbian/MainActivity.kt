@@ -164,6 +164,9 @@ private fun Root() {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                 SpatialSheet(
                     current = surround,
+                    previewPath = picked.firstOrNull()?.let {
+                        if (it.file != null) it.file!!.absolutePath else null
+                    },
                     onPick = { surround = it; Haptics.medium(view) },
                     onClose = { showSpatial = false }
                 )

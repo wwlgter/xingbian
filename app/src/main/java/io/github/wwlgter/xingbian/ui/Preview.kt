@@ -1,0 +1,70 @@
+package io.github.wwlgter.xingbian.ui
+
+import android.content.Context
+import android.media.MediaPlayer
+import com.arthenica.ffmpegkit.FFmpegKit
+import com.arthenica.ffmpegkit.ReturnCode
+import io.github.wwlgter.xingbian.engine.FfmpegArgs
+import io.github.wwlgter.xingbian.engine.Spec
+import java.io.File
+
+/**
+ * 试听：真的把当前空间感渲染一小段出来播给你听。
+ *
+ * 不是实时 DSP（那要 C++ 音频层），而是先用 ffmpeg 转出前 20 秒再播。
+ * 代价是点下去要等一两秒，但听到的是**最终成品是什么样**，
+ * 而不是「预览和成品不一样」。
+ */
+object Preview {
+
+    private var player: MediaPlayer? = null
+    private var current: File? = null
+
+    fun stop() {
+        runCatching { player?.stop() }
+        runCatching { player?.release() }
+        player = null
+    }
+
+    /** 渲染前 20 秒。成功返回临时文件。 */
+    fun render(ctx: Context, input: String, surround: Int): File? {
+        val out = File(ctx.cacheDir, "preview_${System.currentTimeMillis()}.m4a")
+        val spec = Spec.audio(input, out.absolutePath)
+        spec.audioCodec = "aac"
+        spec.bitrateKbps = 192
+        spec.surround = surround.takeIf { it in 1..3 } ?: 0
+        val base = FfmpegArgs.build(spec).toMutableList()
+        base.addAll(listOf("-t", "20"))
+
+        val session = try {
+            FFmpegKit.executeWithArguments(base.toTypedArray())
+        } catch (e: Exception) {
+            return null
+        }
+        if (!ReturnCode.isSuccess(session.returnCode)) {
+            runCatching { out.delete() }
+            return null
+        }
+        if (!out.isFile || out.length() < 500) return null
+        current?.delete()
+        current = out
+        return out
+    }
+
+    fun play(file: File, onEnd: () -> Unit): Boolean {
+        stop()
+        return try {
+            val p = MediaPlayer()
+            p.setDataSource(file.absolutePath)
+            p.setOnCompletionListener { onEnd() }
+            p.setOnErrorListener { _, _, _ -> onEnd(); true }
+            p.prepare()
+            p.start()
+            player = p
+            true
+        } catch (e: Exception) {
+            stop()
+            false
+        }
+    }
+}

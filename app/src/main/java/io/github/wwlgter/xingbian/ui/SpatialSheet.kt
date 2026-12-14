@@ -44,6 +44,7 @@ private val HINTS = listOf(
 @Composable
 fun SpatialSheet(
     current: Int,
+    previewPath: String? = null,
     onPick: (Int) -> Unit,
     onClose: () -> Unit
 ) {
@@ -52,6 +53,15 @@ fun SpatialSheet(
     fun commit(v: Float) {
         level = v.coerceIn(0f, 3f)
         onPick(level.roundToInt().coerceIn(0, 3))
+    }
+
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    // 0 空闲 1 渲染中 2 播放中
+    var playState by remember { mutableIntStateOf(0) }
+    var err by remember { mutableStateOf("") }
+
+    DisposableEffect(Unit) {
+        onDispose { Preview.stop() }
     }
 
     Column(
@@ -112,6 +122,44 @@ fun SpatialSheet(
         )
 
         Spacer(Modifier.weight(1f))
+
+        // 试听：真的渲染前 20 秒出来播，听到的就是成品效果
+        val canPreview = !previewPath.isNullOrBlank()
+        Box(
+            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp).height(48.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(if (canPreview) Surface2 else Surface2.copy(alpha = 0.4f))
+                .clickable(enabled = canPreview) {
+                    if (playState == 2) { Preview.stop(); playState = 0; return@clickable }
+                    err = ""
+                    playState = 1
+                    Thread {
+                        val f = Preview.render(ctx, previewPath!!, level.roundToInt())
+                        if (f == null) {
+                            err = "试听渲染失败"
+                            playState = 0
+                        } else {
+                            val ok = Preview.play(f) { playState = 0 }
+                            if (ok) playState = 2 else { err = "播放失败"; playState = 0 }
+                        }
+                    }.start()
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                when {
+                    !canPreview -> "先选一个文件才能试听"
+                    playState == 1 -> "正在渲染前 20 秒…"
+                    playState == 2 -> "■ 停止试听"
+                    else -> "▶  试听这个空间感"
+                },
+                style = T15.copy(color = if (canPreview) Violet else TextLow)
+            )
+        }
+        if (err.isNotBlank()) {
+            Text(err, style = T11.copy(color = Bad),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 26.dp))
+        }
 
         Box(
             Modifier.fillMaxWidth().padding(horizontal = 24.dp).height(52.dp)

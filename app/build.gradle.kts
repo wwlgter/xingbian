@@ -46,6 +46,15 @@ android {
 
     buildFeatures { compose = true }
 
+    // C++ 实时双耳预览（AAudio）
+    ndkVersion = "26.1.10909125"
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
     // 按 ABI 拆包：每个包只带自己那份 so，体积减半，下载快
     splits {
         abi {

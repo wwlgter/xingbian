@@ -1,0 +1,8 @@
+HRTF data in this directory: SADIE II Database
+Copyright 2018, University of York. Licensed under the Apache License, Version 2.0.
+https://www.york.ac.uk/sadie-project/database.html
+Source: SADIE II subject D1 (KU 100 dummy head), 44.1 kHz 16-bit HRIRs,
+resampled by the audio engine at runtime. Subset: azimuth every 15°, 7 elevations.
+Reference: Armstrong, C., Thresh, L., Murphy, D., and Kearney, G. (2018).
+"A Perceptual Evaluation of Individual and Non-Individual HRTFs: A Case Study of
+the SADIE II Database", Applied Sciences 8(11):2029. DOI: 10.3390/app8112029

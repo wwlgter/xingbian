@@ -30,7 +30,7 @@ import com.arthenica.ffmpegkit.ReturnCode
 import io.github.wwlgter.xingbian.core.Fs
 import io.github.wwlgter.xingbian.core.Hrtf
 import io.github.wwlgter.xingbian.core.Prefs
-import io.github.wwlgter.xingbian.core.Probe
+import io.github.wwlgter.xingbian.engine.Probe
 import io.github.wwlgter.xingbian.core.Queue
 import io.github.wwlgter.xingbian.core.Task
 import io.github.wwlgter.xingbian.engine.MediaInfo

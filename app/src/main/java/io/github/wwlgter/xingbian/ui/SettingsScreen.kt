@@ -86,6 +86,11 @@ fun SettingsScreen(onPickDir: () -> Unit) {
                 Text("开源许可", style = T15, modifier = Modifier.weight(1f))
                 Text("GPL-3.0", style = T13)
             }
+            Divider()
+            Row(Modifier.fillMaxWidth().padding(16.dp, 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("3D 声音数据", style = T15, modifier = Modifier.weight(1f))
+                Text("SADIE II · Apache-2.0", style = T13)
+            }
         }
         Spacer(Modifier.height(28.dp))
     }

@@ -81,7 +81,12 @@ fun SpatialEditor(
     var playState by remember { mutableIntStateOf(0) } // 0 空闲 1 渲染 2 播放
     var err by remember { mutableStateOf("") }
 
-    DisposableEffect(Unit) { onDispose { Preview.stop() } }
+    DisposableEffect(Unit) { onDispose { Preview.stop(); Realtime.release() } }
+
+    // 实时播放时，改参数立刻生效
+    LaunchedEffect(spec) {
+        if (playState == 3) Realtime.update(spec)
+    }
 
     fun update(block: (SpatialSpec) -> Unit) {
         val c = spec.copy()
@@ -270,17 +275,22 @@ fun SpatialEditor(
                     Modifier.weight(1f).height(46.dp).clip(RoundedCornerShape(14.dp)).background(Surface2)
                         .clickable(enabled = previewPath != null && playState != 1) {
                             val path = previewPath ?: return@clickable
-                            if (playState == 2) {
-                                Preview.stop(); playState = 0; return@clickable
-                            }
+                            if (playState == 2) { Preview.stop(); playState = 0; return@clickable }
+                            if (playState == 3) { Realtime.stop(); playState = 0; return@clickable }
                             playState = 1; err = ""
                             Thread {
-                                val f = Preview.renderSpatial(ctx, path, spec, hrtfDir)
-                                if (f == null) {
-                                    playState = 0; err = "试听渲染失败"
+                                // 先用 C++ 实时引擎，听不到就退回「渲染 20 秒再播」
+                                val live = Realtime.start(ctx, path, spec)
+                                if (live) {
+                                    playState = 3
                                 } else {
-                                    val ok = Preview.play(f) { playState = 0 }
-                                    if (ok) playState = 2 else { playState = 0; err = "播放失败" }
+                                    val f = Preview.renderSpatial(ctx, path, spec, hrtfDir)
+                                    if (f == null) {
+                                        playState = 0; err = "试听失败"
+                                    } else {
+                                        val ok = Preview.play(f) { playState = 0 }
+                                        if (ok) playState = 2 else { playState = 0; err = "播放失败" }
+                                    }
                                 }
                             }.start()
                         },
@@ -289,9 +299,10 @@ fun SpatialEditor(
                     Text(
                         when {
                             previewPath == null -> "先选文件才能试听"
-                            playState == 1 -> "正在渲染…"
+                            playState == 1 -> "正在准备…"
                             playState == 2 -> "停止试听"
-                            else -> "▶ 试听"
+                            playState == 3 -> "■ 停止实时试听"
+                            else -> "⚡ 实时试听"
                         },
                         style = T15.copy(color = if (previewPath == null) TextLow else TextHi)
                     )

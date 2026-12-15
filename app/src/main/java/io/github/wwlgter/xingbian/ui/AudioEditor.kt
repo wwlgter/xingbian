@@ -1,6 +1,7 @@
 package io.github.wwlgter.xingbian.ui
 
 import io.github.wwlgter.xingbian.R
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -191,6 +192,12 @@ fun AudioEditor(
 
     val duration = info?.duration ?: 0.0
     val total = totalDur(project)
+    // 吸附点：0、播放头、所有片段的两端；拖动时排除正在拖的片段自己
+    val snapPoints = buildList {
+        add(0.0)
+        add(playhead)
+        for (tr in project.tracks) for (c in tr.clips) { add(c.at); add(c.at + c.len) }
+    }
     val selTrackObj = project.tracks.getOrNull(selTrack)
     val selClipObj = selTrackObj?.clips?.getOrNull(selClip)
 
@@ -489,7 +496,7 @@ fun AudioEditor(
                             }
                             project.tracks.forEachIndexed { ti, tr ->
                                 TrackRow(
-                                    ti, tr, total, pps, duration, peaks, selTrack, selClip,
+                                    ti, tr, total, pps, duration, peaks, snapPoints, selTrack, selClip,
                                     onSelect = { ci -> selTrack = ti; selClip = ci },
                                     onDragStart = { beginEdit() },
                                     onClipDrag = { ci, nc -> updateClip(ti, ci, { nc }) },
@@ -537,7 +544,7 @@ fun AudioEditor(
                         ToolBtn(if (showFx) "收起效果" else "效果", R.drawable.ic_sliders_horizontal) { showFx = !showFx }
                     }
 
-                    if (showFx) {
+                    AnimatedVisibility(visible = showFx) {
                         Column(Modifier.padding(top = 4.dp)) {
                             EdSlider("整体音量", project.gainDb.toFloat(), -24f..12f, "%+.1f dB".format(project.gainDb),
                                 onChange = { v -> live(project.copy(gainDb = (Math.round(v * 10.0) / 10.0))) },
@@ -660,7 +667,7 @@ private fun Ruler(total: Double, pps: Float, onSeek: (Double) -> Unit) {
         val w = size.width
         var t = 0.0
         while (t <= total + 1e-6) {
-            val x = (t * pps * density)
+            val x = (t * pps * density).toFloat()
             drawLine(
                 colors.line,
                 Offset(x, size.height * 0.45f), Offset(x, size.height),
@@ -680,6 +687,7 @@ private fun Ruler(total: Double, pps: Float, onSeek: (Double) -> Unit) {
 @Composable
 private fun TrackRow(
     ti: Int, track: TTrack, total: Double, pps: Float, duration: Double, peaks: FloatArray?,
+    snapPoints: List<Double>,
     selTrack: Int, selClip: Int,
     onSelect: (Int) -> Unit,
     onDragStart: () -> Unit,
@@ -701,7 +709,7 @@ private fun TrackRow(
         track.clips.forEachIndexed { ci, c ->
             ClipBox(
                 c, selected = ti == selTrack && ci == selClip,
-                pps = pps, duration = duration, peaks = peaks,
+                pps = pps, duration = duration, peaks = peaks, snapPoints = snapPoints,
                 onSelect = { onSelect(ci) },
                 onDragStart = onDragStart,
                 onDrag = { nc -> onClipDrag(ci, nc) },
@@ -712,6 +720,16 @@ private fun TrackRow(
     }
 }
 
+private fun snapTo(v: Double, points: List<Double>, tol: Double): Double {
+    var best = v
+    var bestD = tol
+    for (p in points) {
+        val d = abs(p - v)
+        if (d < bestD) { bestD = d; best = p }
+    }
+    return best
+}
+
 @Composable
 private fun ClipBox(
     clip: TClip,
@@ -719,6 +737,7 @@ private fun ClipBox(
     pps: Float,
     duration: Double,
     peaks: FloatArray?,
+    snapPoints: List<Double>,
     onSelect: () -> Unit,
     onDragStart: () -> Unit,
     onDrag: (TClip) -> Unit,
@@ -728,6 +747,7 @@ private fun ClipBox(
     val colors = LocalXingColors.current
     val view = LocalView.current
     val latestClip by rememberUpdatedState(clip)
+    val latestSnap by rememberUpdatedState(snapPoints)
     val latestSelect by rememberUpdatedState(onSelect)
     val latestDragStart by rememberUpdatedState(onDragStart)
     val latestDrag by rememberUpdatedState(onDrag)
@@ -763,21 +783,42 @@ private fun ClipBox(
                         accum += amount.x
                         val d = (accum / (pps * density)).toDouble()
                         val c = base
+                        val tol = (8f / (pps * density)).toDouble()
+                        // 拖动时别吸附到自己原来的边
+                        val pts = latestSnap.filter {
+                            abs(it - c.at) > 1e-3 && abs(it - (c.at + c.len)) > 1e-3
+                        }
                         val nc = when (mode) {
                             1 -> {
                                 // 拖左边：片段起点跟着动，源起点也动，右边不动
                                 var dd = d
                                 dd = dd.coerceAtLeast(-min(c.at, c.srcStart))
                                 dd = dd.coerceAtMost(c.len - 0.1)
+                                val snappedAt = snapTo(c.at + dd, pts, tol)
+                                dd += (snappedAt - (c.at + dd))
+                                dd = dd.coerceAtLeast(-min(c.at, c.srcStart))
+                                dd = dd.coerceAtMost(c.len - 0.1)
                                 TClip(c.srcStart + dd, c.srcEnd, (c.at + dd).coerceAtLeast(0.0))
                             }
                             2 -> {
                                 // 拖右边：只改源终点
-                                val end = (c.srcEnd + d).coerceIn(c.srcStart + 0.1, max(duration, c.srcStart + 0.1))
+                                var end = (c.srcEnd + d).coerceIn(c.srcStart + 0.1, max(duration, c.srcStart + 0.1))
+                                val snappedEnd = snapTo(c.at + (end - c.srcStart), pts, tol) - c.at
+                                end = (c.srcStart + snappedEnd).coerceIn(c.srcStart + 0.1, max(duration, c.srcStart + 0.1))
                                 TClip(c.srcStart, end, c.at)
                             }
                             else -> {
-                                TClip(c.srcStart, c.srcEnd, (c.at + d).coerceAtLeast(0.0))
+                                val raw = (c.at + d).coerceAtLeast(0.0)
+                                val ls = snapTo(raw, pts, tol)
+                                val rs = snapTo(raw + c.len, pts, tol) - c.len
+                                val dl = abs(ls - raw)
+                                val dr = abs(rs - raw)
+                                val at = when {
+                                    dl <= tol && dl <= dr -> ls
+                                    dr <= tol -> rs
+                                    else -> raw
+                                }
+                                TClip(c.srcStart, c.srcEnd, at.coerceAtLeast(0.0))
                             }
                         }
                         latestDrag(nc)

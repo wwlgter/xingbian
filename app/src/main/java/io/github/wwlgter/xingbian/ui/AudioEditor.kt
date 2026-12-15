@@ -537,9 +537,8 @@ fun AudioEditor(
                             if (selTrackObj?.channel == SpatialSpec.Channel.BOTH) {
                                 ToolBtn("拆左右", R.drawable.ic_split) { splitChannels() }
                             }
-                        } else {
-                            ToolBtn("加声轨", R.drawable.ic_plus) { addTrack() }
                         }
+                        ToolBtn("加声轨", R.drawable.ic_plus) { addTrack() }
                         ToolBtn("3D", R.drawable.ic_rotate_3d) { showSpatial = true }
                         ToolBtn(if (showFx) "收起效果" else "效果", R.drawable.ic_sliders_horizontal) { showFx = !showFx }
                     }
@@ -665,6 +664,7 @@ private fun Ruler(total: Double, pps: Float, onSeek: (Double) -> Unit) {
             else -> 10.0
         }
         val w = size.width
+        val labelStep = if (step < 1.0) 1.0 else step
         var t = 0.0
         while (t <= total + 1e-6) {
             val x = (t * pps * density).toFloat()
@@ -673,7 +673,7 @@ private fun Ruler(total: Double, pps: Float, onSeek: (Double) -> Unit) {
                 Offset(x, size.height * 0.45f), Offset(x, size.height),
                 strokeWidth = 1.dp.toPx()
             )
-            if (t == 0.0 || step >= 1.0) {
+            if (abs(t % labelStep) < 1e-6) {
                 val layout = measurer.measure(fmtRuler(t), labelStyle)
                 if (x + layout.size.width < w + 2f) {
                     drawText(layout, topLeft = Offset(x + 3.dp.toPx(), 0f))
@@ -705,6 +705,7 @@ private fun TrackRow(
                     if (ti == selTrack) colors.surface2.copy(alpha = 0.55f)
                     else colors.surface.copy(alpha = 0.55f)
                 )
+                .clickable { onSelect(-1) }
         )
         track.clips.forEachIndexed { ci, c ->
             ClipBox(

@@ -189,7 +189,8 @@ private fun Root(
                         onOpenVideo = { tab = 1 },
                         onOpenSpatial = { openSpatial() },
                         onOpenPreset = { p -> preset = p; showConvert = true },
-                        onOpenTasks = { tab = 2 }
+                        onOpenTasks = { tab = 2 },
+                        onOpenLayout = { showLayout = true }
                     )
                     1 -> EditorHub(
                         picked = picked,

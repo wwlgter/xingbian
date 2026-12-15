@@ -220,7 +220,7 @@ private fun nearestTap(spec: SpatialSpec, x: Float, y: Float, w: Float, h: Float
     return best
 }
 
-private fun drawFieldLine(
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawFieldLine(
     src: Offset,
     ear: Offset,
     color: Color,

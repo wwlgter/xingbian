@@ -20,21 +20,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wwlgter.xingbian.engine.Presets
+import io.github.wwlgter.xingbian.engine.SpatialSpec
 import io.github.wwlgter.xingbian.model.Item
-
-private val SURROUND_NAMES = listOf("关", "轻微", "加宽", "很宽")
-private val SURROUND_HINT = listOf(
-    "保持原样",
-    "轻微张开，耳机上更自然",
-    "左右明显拉开，外放也听得出",
-    "最宽，敲击、翻书最明显"
-)
 
 @Composable
 fun HomeScreen(
     picked: List<Item>,
     preset: Presets.Preset,
-    surround: Int,
+    spatial: SpatialSpec?,
     busy: Boolean,
     onPick: () -> Unit,
     onRemove: (Item) -> Unit,
@@ -129,7 +122,7 @@ fun HomeScreen(
                         Text("＋ 再加几个", style = T13.copy(color = Violet))
                     }
                 }
-                item { WhatWillHappen(preset, surround) }
+                item { WhatWillHappen(preset, spatial) }
             }
         }
 
@@ -156,12 +149,12 @@ fun HomeScreen(
                     .padding(horizontal = 16.dp, vertical = 13.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(Modifier.width(40.dp)) { Text("空间感", style = T11) }
-                WidthDots(surround)
+                Column(Modifier.width(40.dp)) { Text("空间", style = T11) }
+                SpatialDots(spatial)
                 Spacer(Modifier.width(11.dp))
-                Text(SURROUND_NAMES[surround.coerceIn(0, 3)], style = T15, modifier = Modifier.weight(1f))
-                Text(SURROUND_HINT[surround.coerceIn(0, 3)], style = T11, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 120.dp))
+                Text(if (spatial == null) "关" else "3D 声场", style = T15, modifier = Modifier.weight(1f))
+                Text(spatialHint(spatial), style = T11, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 130.dp))
                 Text(" ›", style = T15, color = TextLow)
             }
 
@@ -193,13 +186,25 @@ fun HomeScreen(
     }
 }
 
-/** 两个光点，距离 = 当前空间感档位。在行里就能看出「现在张开多少」。 */
+private fun spatialHint(spatial: SpatialSpec?): String {
+    if (spatial == null) return "保持原样"
+    val n = spatial.taps.count { it.enabled }
+    val rot = when {
+        spatial.rotationDegPerSec > 0 -> " · 顺时针"
+        spatial.rotationDegPerSec < 0 -> " · 逆时针"
+        else -> ""
+    }
+    return "${n} 条声轨$rot"
+}
+
 @Composable
-private fun WidthDots(level: Int) {
-    val gap = 3.dp + (7.dp * level.coerceIn(0, 3))
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
-        Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(Violet))
-        Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(Cyan))
+private fun SpatialDots(spatial: SpatialSpec?) {
+    val cols = listOf(Violet, Cyan, Ok, Color(0xFFFFC46B))
+    val dots = if (spatial == null) listOf(Violet.copy(alpha = 0.35f))
+    else spatial.taps.filter { it.enabled }.take(4).mapIndexed { i, _ -> cols[i % cols.size] }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        dots.forEach { Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(it)) }
+        if (dots.isEmpty()) Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(Line))
     }
 }
 
@@ -269,8 +274,8 @@ private fun fmtDuration(sec: Double): String {
  * 用户不用点开预设详情也能知道会发生什么，顺便把列表下方的空白填了。
  */
 @Composable
-private fun WhatWillHappen(preset: Presets.Preset, surround: Int) {
-    val steps = remember(preset.id, surround) { describeSteps(preset, surround) }
+private fun WhatWillHappen(preset: Presets.Preset, spatial: SpatialSpec?) {
+    val steps = remember(preset.id, spatial) { describeSteps(preset, spatial) }
     if (steps.isEmpty()) return
     Column(
         Modifier.fillMaxWidth().padding(top = 14.dp)
@@ -289,7 +294,7 @@ private fun WhatWillHappen(preset: Presets.Preset, surround: Int) {
     }
 }
 
-private fun describeSteps(preset: Presets.Preset, surround: Int): List<String> {
+private fun describeSteps(preset: Presets.Preset, spatial: SpatialSpec?): List<String> {
     val spec = io.github.wwlgter.xingbian.engine.Spec.audio("", "")
     runCatching { preset.apply(spec) }.getOrElse { return emptyList() }
     val out = ArrayList<String>(5)
@@ -298,10 +303,11 @@ private fun describeSteps(preset: Presets.Preset, surround: Int): List<String> {
     if (spec.loudnorm) out.add("音量统一到 ${spec.targetLufs} LUFS")
     if (spec.channels == 1) out.add("转成单声道")
     if (spec.channels == 2) out.add("转成立体声")
-    when (surround) {
-        1 -> out.add("声场轻微张开")
-        2 -> out.add("声场加宽 + 补响度")
-        3 -> out.add("声场拉到最宽 + 补响度")
+    if (spatial != null) {
+        val n = spatial.taps.count { it.enabled }
+        out.add("3D 双耳渲染 · $n 条声轨")
+        if (spatial.rotationDegPerSec > 0) out.add("整体顺时针旋转")
+        if (spatial.rotationDegPerSec < 0) out.add("整体逆时针旋转")
     }
     if (spec.bassDb != 0) out.add("低频 ${if (spec.bassDb > 0) "+" else ""}${spec.bassDb} dB")
     if (spec.trebleDb != 0) out.add("高频 ${if (spec.trebleDb > 0) "+" else ""}${spec.trebleDb} dB")

@@ -5,6 +5,7 @@ import android.media.MediaPlayer
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.ReturnCode
 import io.github.wwlgter.xingbian.engine.FfmpegArgs
+import io.github.wwlgter.xingbian.engine.SpatialSpec
 import io.github.wwlgter.xingbian.engine.Spec
 import java.io.File
 
@@ -33,11 +34,28 @@ object Preview {
         spec.audioCodec = "aac"
         spec.bitrateKbps = 192
         spec.surround = surround.takeIf { it in 1..3 } ?: 0
-        val base = FfmpegArgs.build(spec).toMutableList()
-        base.addAll(listOf("-t", "20"))
+        return runRender(out, spec)
+    }
+
+    /** 渲染 3D 空间声场的前 20 秒（真实 HRTF 卷积），听到的就是成品。 */
+    fun renderSpatial(ctx: Context, input: String, spatial: SpatialSpec, hrtfDir: String): File? {
+        val out = File(ctx.cacheDir, "preview_${System.currentTimeMillis()}.m4a")
+        val spec = Spec.audio(input, out.absolutePath)
+        spec.audioCodec = "aac"
+        spec.bitrateKbps = 192
+        spec.spatial = spatial.copy()
+        spec.hrtfDir = hrtfDir
+        return runRender(out, spec)
+    }
+
+    /** -t 20 必须放在输出文件之前才生效。 */
+    private fun runRender(out: File, spec: Spec): File? {
+        val args = FfmpegArgs.build(spec).toMutableList()
+        args.add(args.size - 1, "-t")
+        args.add(args.size - 1, "20")
 
         val session = try {
-            FFmpegKit.executeWithArguments(base.toTypedArray())
+            FFmpegKit.executeWithArguments(args.toTypedArray())
         } catch (e: Exception) {
             return null
         }

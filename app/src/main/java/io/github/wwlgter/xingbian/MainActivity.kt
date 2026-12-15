@@ -24,7 +24,9 @@ import io.github.wwlgter.xingbian.core.Fs
 import io.github.wwlgter.xingbian.core.Prefs
 import io.github.wwlgter.xingbian.core.Queue
 import io.github.wwlgter.xingbian.core.Task
+import io.github.wwlgter.xingbian.core.Hrtf
 import io.github.wwlgter.xingbian.engine.Presets
+import io.github.wwlgter.xingbian.engine.SpatialSpec
 import io.github.wwlgter.xingbian.model.Item
 import io.github.wwlgter.xingbian.ui.*
 import kotlinx.coroutines.delay
@@ -43,13 +45,14 @@ private fun Root() {
     var tab by remember { mutableIntStateOf(0) }
     var picked by remember { mutableStateOf<List<Item>>(emptyList()) }
     var preset by remember { mutableStateOf(Presets.byId("asmr-voice") ?: Presets.all().first()) }
-    var surround by remember { mutableIntStateOf(0) }
+    var spatial by remember { mutableStateOf<SpatialSpec?>(null) }
     var showPicker by remember { mutableStateOf(false) }
     var showPreset by remember { mutableStateOf(false) }
     var showDirPicker by remember { mutableStateOf(false) }
     var showSpatial by remember { mutableStateOf(false) }
     val view = LocalView.current
     val prefs = remember { Prefs(ctx) }
+    LaunchedEffect(Unit) { Hrtf.preload(ctx) }
     var tasks by remember { mutableStateOf<List<Task>>(emptyList()) }
 
     // ---------------- 存储权限 ----------------
@@ -106,7 +109,7 @@ private fun Root() {
             Box(Modifier.weight(1f)) {
                 when (tab) {
                     0 -> HomeScreen(
-                        picked = picked, preset = preset, surround = surround, busy = busy,
+                        picked = picked, preset = preset, spatial = spatial, busy = busy,
                         onPick = {
                             if (storageOk) showPicker = true
                             else if (android.os.Build.VERSION.SDK_INT >= 30) {
@@ -128,7 +131,7 @@ private fun Root() {
                         onOpenPreset = { showPreset = true },
                         onOpenSpatial = { showSpatial = true },
                         onStart = {
-                            val (list, err) = buildTasks(ctx, picked, preset, surround)
+                            val (list, err) = buildTasks(ctx, picked, preset, spatial)
                             if (err != null) {
                                 Toast.makeText(ctx, err, Toast.LENGTH_LONG).show()
                             } else {
@@ -160,14 +163,13 @@ private fun Root() {
             }
         }
         if (showSpatial) {
-            Box(Modifier.fillMaxSize().background(Bg.copy(alpha = 0.55f)).clickable { showSpatial = false })
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                SpatialSheet(
-                    current = surround,
+            Box(Modifier.fillMaxSize().background(Bg)) {
+                SpatialEditor(
+                    initial = spatial,
                     previewPath = picked.firstOrNull()?.let {
                         if (it.file != null) it.file!!.absolutePath else null
                     },
-                    onPick = { surround = it; Haptics.medium(view) },
+                    onApply = { spatial = it; Haptics.medium(view); showSpatial = false },
                     onClose = { showSpatial = false }
                 )
             }

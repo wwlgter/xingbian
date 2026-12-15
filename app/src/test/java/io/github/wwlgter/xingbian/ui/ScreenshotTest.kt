@@ -3,6 +3,7 @@ package io.github.wwlgter.xingbian.ui
 import app.cash.paparazzi.DeviceConfig
 import app.cash.paparazzi.Paparazzi
 import io.github.wwlgter.xingbian.engine.Presets
+import io.github.wwlgter.xingbian.engine.SpatialSpec
 import io.github.wwlgter.xingbian.model.Item
 import org.junit.Rule
 import org.junit.Test
@@ -44,7 +45,7 @@ class ScreenshotTest {
                 HomeScreen(
                     picked = emptyList(),
                     preset = Presets.byId("asmr-voice")!!,
-                    surround = 0,
+                    spatial = null,
                     busy = false,
                     onPick = {}, onRemove = {}, onOpenPreset = {}, onOpenSpatial = {}, onStart = {}
                 )
@@ -63,7 +64,13 @@ class ScreenshotTest {
                         fake("翻书声素材.m4a", 12, 45.0)
                     ),
                     preset = Presets.byId("asmr-surround")!!,
-                    surround = 2,
+                    spatial = SpatialSpec().apply {
+                        binaural = true
+                        taps.add(SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 0.0, 0.0, 0.0))
+                        taps.add(SpatialSpec.Tap(SpatialSpec.Channel.LEFT, 80, 90.0, 0.0, -3.0))
+                        taps.add(SpatialSpec.Tap(SpatialSpec.Channel.RIGHT, 160, 270.0, 0.0, -3.0))
+                        rotationDegPerSec = 60.0
+                    },
                     busy = false,
                     onPick = {}, onRemove = {}, onOpenPreset = {}, onOpenSpatial = {}, onStart = {}
                 )
@@ -93,10 +100,20 @@ class ScreenshotTest {
     }
 
     @Test
-    fun `空间感面板`() {
+    fun `空间声场编辑器`() {
         paparazzi.snapshot {
             XingTheme {
-                SpatialSheet(current = 2, onPick = {}, onClose = {})
+                SpatialEditor(
+                    initial = SpatialSpec().apply {
+                        binaural = true
+                        taps.add(SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 0.0, 0.0, 0.0))
+                        taps.add(SpatialSpec.Tap(SpatialSpec.Channel.LEFT, 80, 90.0, 0.0, -3.0))
+                        taps.add(SpatialSpec.Tap(SpatialSpec.Channel.RIGHT, 160, 270.0, 0.0, -3.0))
+                        rotationDegPerSec = 60.0
+                    },
+                    previewPath = null,
+                    onApply = {}, onClose = {}
+                )
             }
         }
     }

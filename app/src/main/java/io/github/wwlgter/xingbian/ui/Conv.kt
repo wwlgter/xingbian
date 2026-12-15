@@ -5,7 +5,9 @@ import io.github.wwlgter.xingbian.core.Fs
 import io.github.wwlgter.xingbian.core.Prefs
 import io.github.wwlgter.xingbian.core.Queue
 import io.github.wwlgter.xingbian.core.Task
+import io.github.wwlgter.xingbian.core.Hrtf
 import io.github.wwlgter.xingbian.engine.Presets
+import io.github.wwlgter.xingbian.engine.SpatialSpec
 import io.github.wwlgter.xingbian.engine.Spec
 import io.github.wwlgter.xingbian.model.Item
 import java.io.File
@@ -44,7 +46,7 @@ private fun specFor(mode: Spec.Mode, input: String): Spec = when (mode) {
     else -> Spec.audio(input, "")
 }
 
-fun buildTasks(ctx: Context, items: List<Item>, preset: Presets.Preset, surround: Int): Pair<List<Task>, String?> {
+fun buildTasks(ctx: Context, items: List<Item>, preset: Presets.Preset, spatial: SpatialSpec?): Pair<List<Task>, String?> {
     val prefs = Prefs(ctx)
     val dir = prefs.resolvedOutDir(ctx)
     if (!dir.exists() && !dir.mkdirs()) return Pair(emptyList(), "输出目录建不了：$dir")
@@ -54,7 +56,10 @@ fun buildTasks(ctx: Context, items: List<Item>, preset: Presets.Preset, surround
     items.forEachIndexed { i, it ->
         val spec = specFor(preset.mode, it.path())
         preset.apply(spec)
-        spec.surround = surround
+        if (spatial != null && spec.mode == Spec.Mode.AUDIO) {
+            spec.spatial = spatial.copy()
+            spec.hrtfDir = Hrtf.dir(ctx)
+        }
         spec.threads = prefs.threads()
         spec.stripMetadata = prefs.stripMeta()
 

@@ -1758,6 +1758,19 @@ public class EngineTest {
             check(after.hasVideo, "视频应还在");
         }});
 
+        t("视频旋转 90°：输出宽高互换", new Body() { public void run() throws Exception {
+            String out = o("v_rot90.mp4");
+            MediaInfo before = probe(m("stereo48_av.mp4"));
+            Spec s = Spec.video(m("stereo48_av.mp4"), out);
+            s.videoCodec = "libx264"; s.crf = 23; s.audioCodec = "aac"; s.bitrateKbps = 128;
+            s.rotate = 90;
+            ffmpeg(s, out);
+            decodeClean(out);
+            MediaInfo after = probe(out);
+            check(after.width == before.height && after.height == before.width,
+                    "旋转 90° 后宽高应互换：" + before.width + "x" + before.height + " → " + after.width + "x" + after.height);
+        }});
+
         t("视频裁剪：终点早于起点被拒", new Body() { public void run() throws Exception {
             Spec s = Spec.video(m("stereo48_av.mp4"), o("v_badtrim.mp4"));
             s.videoCodec = "copy";

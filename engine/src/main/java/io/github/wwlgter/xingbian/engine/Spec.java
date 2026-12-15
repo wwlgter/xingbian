@@ -37,6 +37,7 @@ public final class Spec {
     public int scaleHeight;     // 0 保持
     public int fps;             // 0 保持
     public boolean mute;        // 视频：去掉音轨
+    public int rotate;          // 视频：顺时针旋转 0/90/180/270 度
 
     // 图片
     public String imageCodec;   // mjpeg | png | libwebp | gif
@@ -112,6 +113,7 @@ public final class Spec {
         s.scaleHeight = scaleHeight;
         s.fps = fps;
         s.mute = mute;
+        s.rotate = rotate;
         s.imageCodec = imageCodec;
         s.quality = quality;
         s.maxSide = maxSide;
@@ -143,7 +145,7 @@ public final class Spec {
     private void resetFields() {
         switch (mode) {
             case AUDIO:
-                videoCodec = null; crf = -1; preset = null; scaleHeight = 0; fps = 0; mute = false;
+                videoCodec = null; crf = -1; preset = null; scaleHeight = 0; fps = 0; mute = false; rotate = 0;
                 imageCodec = null; quality = 85; maxSide = 0;
                 // faststart 留着：aac → .m4a 就是要它
                 break;
@@ -155,7 +157,7 @@ public final class Spec {
                 tempo = 1.0;
                 break;
             case IMAGE:
-                spatial = null; hrtfDir = null; segments = null; mute = false;
+                spatial = null; hrtfDir = null; segments = null; mute = false; rotate = 0;
                 audioCodec = null; bitrateKbps = 0; vbrQuality = -1; sampleRate = 0; channels = 0;
                 loudnorm = false; denoise = false; denoiseStrength = 30;
                 bassDb = 0; trebleDb = 0; surround = 0;
@@ -165,7 +167,7 @@ public final class Spec {
                 faststart = false;
                 break;
             case REMUX:
-                spatial = null; hrtfDir = null; segments = null; mute = false;
+                spatial = null; hrtfDir = null; segments = null; mute = false; rotate = 0;
                 audioCodec = null; bitrateKbps = 0; vbrQuality = -1; sampleRate = 0; channels = 0;
                 loudnorm = false; denoise = false; denoiseStrength = 30;
                 bassDb = 0; trebleDb = 0; surround = 0;

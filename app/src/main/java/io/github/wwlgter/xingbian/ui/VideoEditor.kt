@@ -22,9 +22,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import android.widget.Toast
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.request.videoFrameMillis
+import com.arthenica.ffmpegkit.FFmpegKit
+import com.arthenica.ffmpegkit.ReturnCode
 import io.github.wwlgter.xingbian.core.Fs
 import io.github.wwlgter.xingbian.core.Prefs
 import io.github.wwlgter.xingbian.engine.Probe
@@ -72,6 +75,7 @@ fun VideoEditor(
     var crf by remember { mutableIntStateOf(23) }
     var mute by remember { mutableStateOf(false) }
     var gainDb by remember { mutableDoubleStateOf(0.0) }
+    var rotate by remember { mutableIntStateOf(0) }
     var err by remember { mutableStateOf("") }
 
     val duration = info?.duration ?: 0.0
@@ -99,6 +103,7 @@ fun VideoEditor(
             s.crf = crf
             s.scaleHeight = scaleHeight
             s.fps = fps
+            s.rotate = rotate
             if (mute) s.mute = true
             else {
                 s.audioCodec = "aac"
@@ -112,6 +117,45 @@ fun VideoEditor(
         s.threads = Prefs(ctx).threads()
         s.faststart = true
         return s
+    }
+
+    fun extractAudio() {
+        val prefs = Prefs(ctx)
+        val dir = prefs.resolvedOutDir(ctx)
+        if (!dir.exists()) dir.mkdirs()
+        val base = displayName.substringBeforeLast('.').ifEmpty { "video" } + "-音频"
+        val out = Fs.unique(dir, base + ".mp3", false)
+        val a = Spec.audio(path, out.absolutePath)
+        a.audioCodec = "libmp3lame"
+        a.bitrateKbps = 192
+        a.trimStart = trimStart
+        a.trimEnd = trimEnd
+        a.info = info
+        a.threads = prefs.threads()
+        val src = File(path)
+        val item = if (src.isFile) Item.ofFile(src) else Item.ofUri(android.net.Uri.parse(path), displayName, 0, 0)
+        Queue.get(ctx).addAll(listOf(Task(System.currentTimeMillis(), item, out.name, out, a, "提取音频")))
+        onExported()
+    }
+
+    fun snapFrame() {
+        val prefs = Prefs(ctx)
+        val dir = prefs.resolvedOutDir(ctx)
+        if (!dir.exists()) dir.mkdirs()
+        val base = displayName.substringBeforeLast('.').ifEmpty { "video" } + "-截帧"
+        val out = Fs.unique(dir, base + ".jpg", false)
+        val at = trimStart
+        Thread {
+            val args = arrayOf(
+                "-hide_banner", "-nostdin", "-y", "-ss", at.toString(), "-i", path,
+                "-frames:v", "1", "-q:v", "2", out.absolutePath
+            )
+            val session = try { FFmpegKit.executeWithArguments(args) } catch (e: Exception) { null }
+            val ok = session != null && ReturnCode.isSuccess(session.returnCode)
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                Toast.makeText(ctx, if (ok) "已保存：${out.name}" else "截帧失败", Toast.LENGTH_SHORT).show()
+            }
+        }.start()
     }
 
     fun doExport() {
@@ -177,10 +221,18 @@ fun VideoEditor(
                     )
                 }
 
-                Text(
-                    "${info!!.width}×${info!!.height} · ${"%.2f".format(info!!.fps)} fps · ${vfmt(duration)}",
-                    style = T11, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
-                )
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "${info!!.width}×${info!!.height} · ${"%.2f".format(info!!.fps)} fps · ${vfmt(duration)}",
+                        style = T11, modifier = Modifier.weight(1f)
+                    )
+                    VToggle("提取音频", false) { extractAudio() }
+                    Spacer(Modifier.width(6.dp))
+                    VToggle("截一帧", false) { snapFrame() }
+                }
 
                 // 裁剪
                 Text("裁剪", style = T15, modifier = Modifier.padding(start = 20.dp, top = 4.dp))
@@ -253,6 +305,14 @@ fun VideoEditor(
                     ) {
                         listOf("H.264", "H.265", "VP9").forEachIndexed { i, n ->
                             VToggle(n, codec == i) { codec = i }
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(0 to "不旋转", 90 to "顺时针 90°", 180 to "旋转 180°", 270 to "逆时针 90°").forEach { (r, n) ->
+                            VToggle(n, rotate == r) { rotate = r }
                         }
                     }
                     Row(

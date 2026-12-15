@@ -401,6 +401,9 @@ public final class FfmpegArgs {
             a.add("copy");
         } else {
             List<String> vf = new ArrayList<String>();
+            if (s.rotate == 90) vf.add("transpose=1");
+            else if (s.rotate == 180) vf.add("hflip,vflip");
+            else if (s.rotate == 270) vf.add("transpose=2");
             if (s.scaleHeight > 0) {
                 vf.add("scale=-2:" + s.scaleHeight);
             }
@@ -851,6 +854,9 @@ public final class FfmpegArgs {
         if (s.fps < 0) {
             throw new IllegalArgumentException("帧率不能为负数：" + s.fps);
         }
+        if (s.rotate != 0 && s.rotate != 90 && s.rotate != 180 && s.rotate != 270) {
+            throw new IllegalArgumentException("旋转只能是 0/90/180/270 度，现在是 " + s.rotate);
+        }
         if (s.trimStart < 0 || s.trimEnd < 0) {
             throw new IllegalArgumentException("裁剪时间不能为负数");
         }
@@ -861,6 +867,7 @@ public final class FfmpegArgs {
             if (s.crf != -1) throw new IllegalArgumentException("视频 copy 时不能设 crf");
             if (s.preset != null) throw new IllegalArgumentException("视频 copy 时不能设 preset");
             if (s.scaleHeight != 0) throw new IllegalArgumentException("视频 copy 时不能缩放（scaleHeight=" + s.scaleHeight + "）");
+            if (s.rotate != 0) throw new IllegalArgumentException("视频 copy 时不能旋转（rotate=" + s.rotate + "）");
             if (s.fps != 0) throw new IllegalArgumentException("视频 copy 时不能改帧率（fps=" + s.fps + "）");
         } else if (s.preset != null) {
             if ("mpeg4".equals(s.videoCodec)) {

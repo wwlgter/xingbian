@@ -32,7 +32,7 @@ fun EditorHub(
 ) {
     Column(Modifier.fillMaxSize().background(Bg)) {
         Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 6.dp)) {
-            Text("形变", style = TextStyle18.copy(letterSpacing = 3.sp, color = TextLow))
+            Text("形变", style = T11.copy(letterSpacing = 3.sp, color = TextLow))
             Spacer(Modifier.height(6.dp))
             Text("编辑器", style = T28)
             Spacer(Modifier.height(4.dp))

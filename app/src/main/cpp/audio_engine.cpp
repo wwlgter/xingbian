@@ -365,7 +365,7 @@ Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeStart(JNIEnv*, jclass, jl
     }
     AAudioStreamBuilder* b = nullptr;
     if (AAudio_createStreamBuilder(&b) != AAUDIO_OK || !b) return JNI_FALSE;
-    AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_FLOAT);
+    AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_FLOAT);
     AAudioStreamBuilder_setChannelCount(b, 2);
     AAudioStreamBuilder_setSampleRate(b, 48000);
     AAudioStreamBuilder_setDataCallback(b, dataCallback, e);

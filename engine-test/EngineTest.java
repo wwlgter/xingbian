@@ -61,7 +61,11 @@ public class EngineTest {
         segmentFeatures();
 
         System.out.println();
-        System.out.println("=== 7. 纯参数与 API（不跑 ffmpeg）===");
+        System.out.println("=== 7. 视频裁剪（真实 ffmpeg）===");
+        videoTrimFeatures();
+
+        System.out.println();
+        System.out.println("=== 8. 纯参数与 API（不跑 ffmpeg）===");
         pureArgs();
 
         System.out.println();
@@ -1702,6 +1706,67 @@ public class EngineTest {
                 throw new AssertionError("应该报错");
             } catch (IllegalArgumentException e) {
                 check(e.getMessage().contains("片段"), "错误消息应提到片段：" + e.getMessage());
+            }
+        }});
+    }
+
+    static void videoTrimFeatures() throws Exception {
+        t("视频无损裁剪：copy + copy，除时长和体积外参数不变", new Body() { public void run() throws Exception {
+            String out = o("v_trim_copy.mp4");
+            MediaInfo before = probe(m("stereo48_av.mp4"));
+            Spec s = Spec.video(m("stereo48_av.mp4"), out);
+            s.videoCodec = "copy";
+            s.trimStart = 1.0; s.trimEnd = 3.0;
+            ffmpeg(s, out);
+            decodeClean(out);
+            MediaInfo after = probe(out);
+            check(Math.abs(after.duration - 2.0) < 0.2, "裁剪后应约 2 秒，实际 " + after.duration);
+            check(after.width == before.width && after.height == before.height,
+                    "分辨率应保持不变：" + before.width + "x" + before.height + " → " + after.width + "x" + after.height);
+            check(before.videoCodec != null && before.videoCodec.equals(after.videoCodec),
+                    "视频编码应保持不变：" + before.videoCodec + " → " + after.videoCodec);
+            check(before.audioCodec != null && before.audioCodec.equals(after.audioCodec),
+                    "音频编码应保持不变：" + before.audioCodec + " → " + after.audioCodec);
+            check(before.sampleRate == after.sampleRate && before.channels == after.channels,
+                    "音频采样率/声道应不变：" + before.sampleRate + "/" + before.channels + " → " + after.sampleRate + "/" + after.channels);
+            check(Math.abs(before.fps - after.fps) < 0.01, "帧率应不变：" + before.fps + " → " + after.fps);
+            java.io.File f0 = new java.io.File(m("stereo48_av.mp4"));
+            java.io.File f1 = new java.io.File(out);
+            check(f1.length() < f0.length(), "裁剪后文件应变小：" + f0.length() + " → " + f1.length());
+        }});
+
+        t("视频精确裁剪：重编码模式，时长精确到约 2.0s", new Body() { public void run() throws Exception {
+            String out = o("v_trim_exact.mp4");
+            Spec s = Spec.video(m("stereo48_av.mp4"), out);
+            s.videoCodec = "libx264"; s.crf = 23; s.audioCodec = "aac"; s.bitrateKbps = 128;
+            s.trimStart = 1.0; s.trimEnd = 3.0;
+            ffmpeg(s, out);
+            decodeClean(out);
+            MediaInfo after = probe(out);
+            check(Math.abs(after.duration - 2.0) < 0.15, "精确裁剪应约 2.0 秒，实际 " + after.duration);
+        }});
+
+        t("视频静音：-an，输出没有音轨但视频还在", new Body() { public void run() throws Exception {
+            String out = o("v_mute.mp4");
+            Spec s = Spec.video(m("stereo48_av.mp4"), out);
+            s.videoCodec = "copy";
+            s.mute = true;
+            ffmpeg(s, out);
+            decodeClean(out);
+            MediaInfo after = probe(out);
+            check(!after.hasAudio, "应该没有音轨");
+            check(after.hasVideo, "视频应还在");
+        }});
+
+        t("视频裁剪：终点早于起点被拒", new Body() { public void run() throws Exception {
+            Spec s = Spec.video(m("stereo48_av.mp4"), o("v_badtrim.mp4"));
+            s.videoCodec = "copy";
+            s.trimStart = 3.0; s.trimEnd = 1.0;
+            try {
+                FfmpegArgs.build(s);
+                throw new AssertionError("应该报错");
+            } catch (IllegalArgumentException e) {
+                check(e.getMessage().contains("终点"), "错误消息应提到终点：" + e.getMessage());
             }
         }});
     }

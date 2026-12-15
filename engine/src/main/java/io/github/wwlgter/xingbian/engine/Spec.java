@@ -36,6 +36,7 @@ public final class Spec {
     public String preset;       // x264/x265 preset，null 不设
     public int scaleHeight;     // 0 保持
     public int fps;             // 0 保持
+    public boolean mute;        // 视频：去掉音轨
 
     // 图片
     public String imageCodec;   // mjpeg | png | libwebp | gif
@@ -110,6 +111,7 @@ public final class Spec {
         s.preset = preset;
         s.scaleHeight = scaleHeight;
         s.fps = fps;
+        s.mute = mute;
         s.imageCodec = imageCodec;
         s.quality = quality;
         s.maxSide = maxSide;
@@ -141,20 +143,19 @@ public final class Spec {
     private void resetFields() {
         switch (mode) {
             case AUDIO:
-                videoCodec = null; crf = -1; preset = null; scaleHeight = 0; fps = 0;
+                videoCodec = null; crf = -1; preset = null; scaleHeight = 0; fps = 0; mute = false;
                 imageCodec = null; quality = 85; maxSide = 0;
                 // faststart 留着：aac → .m4a 就是要它
                 break;
             case VIDEO:
                 spatial = null; hrtfDir = null; segments = null;
                 imageCodec = null; quality = 85; maxSide = 0;
-                // 音频仍可用（视频里按 audioCodec 处理），但裁剪/淡入淡出这类只属于纯音频
-                trimStart = 0; trimEnd = 0;
+                // 视频支持裁剪（-ss/-to），淡入淡出/变速仍只属于纯音频
                 fadeIn = 0; fadeOut = 0;
                 tempo = 1.0;
                 break;
             case IMAGE:
-                spatial = null; hrtfDir = null; segments = null;
+                spatial = null; hrtfDir = null; segments = null; mute = false;
                 audioCodec = null; bitrateKbps = 0; vbrQuality = -1; sampleRate = 0; channels = 0;
                 loudnorm = false; denoise = false; denoiseStrength = 30;
                 bassDb = 0; trebleDb = 0; surround = 0;
@@ -164,7 +165,7 @@ public final class Spec {
                 faststart = false;
                 break;
             case REMUX:
-                spatial = null; hrtfDir = null; segments = null;
+                spatial = null; hrtfDir = null; segments = null; mute = false;
                 audioCodec = null; bitrateKbps = 0; vbrQuality = -1; sampleRate = 0; channels = 0;
                 loudnorm = false; denoise = false; denoiseStrength = 30;
                 bassDb = 0; trebleDb = 0; surround = 0;

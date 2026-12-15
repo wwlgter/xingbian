@@ -50,6 +50,7 @@ private fun Root() {
     var showPreset by remember { mutableStateOf(false) }
     var showDirPicker by remember { mutableStateOf(false) }
     var showSpatial by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<Item?>(null) }
     val view = LocalView.current
     val prefs = remember { Prefs(ctx) }
     LaunchedEffect(Unit) { Hrtf.preload(ctx) }
@@ -142,7 +143,12 @@ private fun Root() {
                             }
                         }
                     )
-                    1 -> TasksScreen(
+                    1 -> EditorHub(
+                        picked = picked,
+                        onPickFile = { showPicker = true },
+                        onEdit = { editing = it }
+                    )
+                    2 -> TasksScreen(
                         tasks = tasks,
                         onCancel = { runCatching { Queue.get(ctx).cancel(it) } },
                         onOpen = { t -> runCatching { Fs.openWith(ctx, t.outFile) } }
@@ -188,6 +194,26 @@ private fun Root() {
                 PresetSheet(preset, onPick = { preset = it; showPreset = false }, onClose = { showPreset = false })
             }
         }
+        editing?.let { it ->
+            val input = if (it.file != null) it.file.absolutePath else runCatching { io.github.wwlgter.xingbian.engine.Probe.rawInputFor(ctx, it) }.getOrNull()
+            if (input != null) {
+                Box(Modifier.fillMaxSize().background(Bg)) {
+                    if (it.kind() == Item.Kind.VIDEO) {
+                        VideoEditor(
+                            path = input, displayName = it.name,
+                            onClose = { editing = null },
+                            onExported = { editing = null; tab = 2 }
+                        )
+                    } else {
+                        AudioEditor(
+                            path = input, displayName = it.name,
+                            onClose = { editing = null },
+                            onExported = { editing = null; tab = 2 }
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -198,7 +224,7 @@ private fun BottomBar(tab: Int, onTab: (Int) -> Unit) {
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        listOf("转换", "任务", "设置").forEachIndexed { i, n ->
+        listOf("转换", "编辑", "任务", "设置").forEachIndexed { i, n ->
             Text(
                 n,
                 style = if (i == tab) T15.copy(color = Violet) else T13,

@@ -48,6 +48,16 @@ object Preview {
         return runRender(out, spec)
     }
 
+    /** 任意 Spec 试听（编辑器里带着剪辑/效果/空间声场的完整方案）。 */
+    fun renderSpec(ctx: Context, spec: Spec): File? {
+        val out = File(ctx.cacheDir, "preview_${System.currentTimeMillis()}.m4a")
+        val s = spec.copy()
+        s.output = out.absolutePath
+        s.audioCodec = "aac"
+        s.bitrateKbps = 192
+        return runRender(out, s)
+    }
+
     /** -t 20 必须放在输出文件之前才生效。 */
     private fun runRender(out: File, spec: Spec): File? {
         val args = FfmpegArgs.build(spec).toMutableList()

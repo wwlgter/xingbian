@@ -360,7 +360,10 @@ public final class FfmpegArgs {
     /** 输出时长（秒）：裁剪后的长度，再按 tempo 缩放。 */
     private static double outputDuration(Spec s) {
         double d = 0;
-        if (s.info != null && s.info.duration > 0) {
+        if (s.segments != null && !s.segments.isEmpty()) {
+            // 片段拼接：输出时长 = 所有保留片段之和
+            for (Segment seg : s.segments) d += seg.length();
+        } else if (s.info != null && s.info.duration > 0) {
             d = s.info.duration;
         } else if (s.trimEnd > 0) {
             // 只有裁剪终点时，-to 本身就是一个精确的输出时长上界
@@ -446,7 +449,9 @@ public final class FfmpegArgs {
         }
 
         // 音频
-        if (s.audioCodec == null) {
+        if (s.mute) {
+            a.add("-an");
+        } else if (s.audioCodec == null) {
             // 没指定音频编码器时默认 copy；此时任何滤镜都会被 ffmpeg 拒绝，
             // 与其悄悄丢掉，不如报错让 UI 知道
             if (s.loudnorm || s.denoise || s.bassDb != 0 || s.trebleDb != 0
@@ -846,6 +851,12 @@ public final class FfmpegArgs {
         if (s.fps < 0) {
             throw new IllegalArgumentException("帧率不能为负数：" + s.fps);
         }
+        if (s.trimStart < 0 || s.trimEnd < 0) {
+            throw new IllegalArgumentException("裁剪时间不能为负数");
+        }
+        if (s.trimEnd > 0 && s.trimEnd <= s.trimStart) {
+            throw new IllegalArgumentException("裁剪终点必须晚于起点（现在是 " + s.trimStart + " → " + s.trimEnd + "）");
+        }
         if ("copy".equals(s.videoCodec)) {
             if (s.crf != -1) throw new IllegalArgumentException("视频 copy 时不能设 crf");
             if (s.preset != null) throw new IllegalArgumentException("视频 copy 时不能设 preset");
@@ -858,6 +869,9 @@ public final class FfmpegArgs {
             if ("libvpx-vp9".equals(s.videoCodec)) {
                 throw new IllegalArgumentException("libvpx-vp9 没有 x264 那种 preset，它用的是 -deadline/-cpu-used；请不要填 preset");
             }
+        }
+        if (s.mute && s.audioCodec != null) {
+            throw new IllegalArgumentException("静音（mute）时不能再指定音频编码器 audioCodec=" + s.audioCodec);
         }
         if (s.audioCodec != null) {
             if (!AUDIO_CODECS.contains(s.audioCodec)) {
@@ -879,9 +893,6 @@ public final class FfmpegArgs {
             }
             if (s.tempo != 1.0) {
                 throw new IllegalArgumentException("VIDEO 模式不能配变速");
-            }
-            if (s.trimStart != 0 || s.trimEnd != 0) {
-                throw new IllegalArgumentException("VIDEO 模式不能配裁剪");
             }
             if (s.fadeIn != 0 || s.fadeOut != 0) {
                 throw new IllegalArgumentException("VIDEO 模式不能配淡入淡出");

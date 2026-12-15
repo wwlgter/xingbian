@@ -199,10 +199,35 @@ public final class FfmpegArgs {
                 else if (t.channel == SpatialSpec.Channel.RIGHT) chExpr = "c1";
                 else chExpr = "0.5*c0+0.5*c1";
 
-                // 取声道 → 延迟 → 音量
+                // 时间轴片段：把这条声轨的源流按片段裁开，各自放到时间轴 at 秒，再混合成一条
+                String tapLabel = "sp_t" + i;
+                if (t.clips != null && !t.clips.isEmpty()) {
+                    int k = t.clips.size();
+                    fc.append("[sp_t").append(i).append("]asplit=").append(k);
+                    for (int j = 0; j < k; j++) fc.append("[sp_c").append(i).append("_").append(j).append("]");
+                    fc.append(";");
+                    for (int j = 0; j < k; j++) {
+                        Clip c = t.clips.get(j);
+                        fc.append("[sp_c").append(i).append("_").append(j).append("]")
+                          .append("atrim=start=").append(sec(c.srcStart))
+                          .append(":end=").append(sec(c.srcEnd))
+                          .append(",asetpts=PTS-STARTPTS");
+                        if (c.at > 0) {
+                            fc.append(",adelay=").append(String.valueOf((long) Math.round(c.at * 1000.0))).append(":all=1");
+                        }
+                        fc.append("[sp_seg").append(i).append("_").append(j).append("];");
+                    }
+                    for (int j = 0; j < k; j++) fc.append("[sp_seg").append(i).append("_").append(j).append("]");
+                    fc.append("amix=inputs=").append(k).append(":normalize=0[sp_tap").append(i).append("];");
+                    tapLabel = "sp_tap" + i;
+                }
+
+                // 取声道 →（非片段模式才用 delayMs）→ 音量
                 StringBuilder tap = new StringBuilder();
                 tap.append("pan=mono|c0=").append(chExpr);
-                if (t.delayMs > 0) tap.append(",adelay=").append(t.delayMs).append(":all=1");
+                if ((t.clips == null || t.clips.isEmpty()) && t.delayMs > 0) {
+                    tap.append(",adelay=").append(t.delayMs).append(":all=1");
+                }
                 if (t.gainDb != 0) tap.append(",volume=").append(num(t.gainDb, 2)).append("dB");
 
                 if (sp.binaural) {
@@ -210,7 +235,7 @@ public final class FfmpegArgs {
                     a.add("-i");
                     a.add(e.path);
                     // 单声道复制成双声道，再用 2 声道 HRIR 卷积 → 左右耳各一路
-                    fc.append("[sp_t").append(i).append("]").append(tap)
+                    fc.append("[").append(tapLabel).append("]").append(tap)
                       .append(",pan=stereo|c0=c0|c1=c0[sp_d").append(i).append("];");
                     fc.append("[").append(irInput).append(":a]aresample=").append(rate)
                       .append("[sp_ir").append(i).append("];");
@@ -221,7 +246,7 @@ public final class FfmpegArgs {
                     double x = Math.sin(Math.toRadians(t.azimuth)); // -1 左 .. +1 右
                     double gl = Math.sqrt(Math.max(0, (1 - x) / 2));
                     double gr = Math.sqrt(Math.max(0, (1 + x) / 2));
-                    fc.append("[sp_t").append(i).append("]").append(tap)
+                    fc.append("[").append(tapLabel).append("]").append(tap)
                       .append(",pan=stereo|c0=").append(num(gl, 4)).append("*c0|c1=").append(num(gr, 4)).append("*c0[sp_o")
                       .append(i).append("];");
                 }
@@ -771,6 +796,23 @@ public final class FfmpegArgs {
         if (s.spatial != null) {
             if (!s.spatial.hasEnabledTaps()) {
                 throw new IllegalArgumentException("空间声场里没有启用的声轨");
+            }
+            for (SpatialSpec.Tap tap : s.spatial.enabledTaps()) {
+                if (tap.clips == null) continue;
+                if (tap.clips.isEmpty()) {
+                    throw new IllegalArgumentException("声轨的片段列表是空的");
+                }
+                for (Clip c : tap.clips) {
+                    if (!(c.srcStart >= 0) || !(c.srcEnd > c.srcStart)) {
+                        throw new IllegalArgumentException("片段时间不合法：" + c.srcStart + ".." + c.srcEnd);
+                    }
+                    if (c.at < 0) {
+                        throw new IllegalArgumentException("片段时间轴位置不能为负：" + c.at);
+                    }
+                    if (s.info != null && s.info.duration > 0 && c.srcEnd > s.info.duration + 0.05) {
+                        throw new IllegalArgumentException("片段超出音频长度：" + c.srcEnd + " > " + s.info.duration);
+                    }
+                }
             }
             if (s.spatial.taps.size() > 24) {
                 throw new IllegalArgumentException("声轨最多 24 条，现在有 " + s.spatial.taps.size());

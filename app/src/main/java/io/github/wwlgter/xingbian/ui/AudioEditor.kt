@@ -6,11 +6,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -22,24 +23,29 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.ReturnCode
 import io.github.wwlgter.xingbian.core.Fs
 import io.github.wwlgter.xingbian.core.Hrtf
 import io.github.wwlgter.xingbian.core.Prefs
-import io.github.wwlgter.xingbian.engine.Probe
 import io.github.wwlgter.xingbian.core.Queue
 import io.github.wwlgter.xingbian.core.Task
+import io.github.wwlgter.xingbian.engine.Clip
 import io.github.wwlgter.xingbian.engine.MediaInfo
-import io.github.wwlgter.xingbian.engine.Segment
+import io.github.wwlgter.xingbian.engine.Probe
 import io.github.wwlgter.xingbian.engine.SpatialSpec
 import io.github.wwlgter.xingbian.engine.Spec
 import io.github.wwlgter.xingbian.model.Item
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
@@ -47,35 +53,69 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** 音频编辑器里可撤销的一套编辑状态。 */
-private data class Edits(
-    val segments: List<Pair<Double, Double>> = emptyList(),
-    val fadeIn: Double = 0.0,
-    val fadeOut: Double = 0.0,
+/** 时间轴上的一个片段：源 [srcStart, srcEnd] 秒，放在时间轴 at 秒。 */
+private data class TClip(val srcStart: Double, val srcEnd: Double, val at: Double) {
+    val len: Double get() = srcEnd - srcStart
+}
+
+/** 一条声轨：片段 + 声道 + 音量 + 3D 方位/仰角。 */
+private data class TTrack(
+    val clips: List<TClip> = emptyList(),
+    val channel: SpatialSpec.Channel = SpatialSpec.Channel.BOTH,
     val gainDb: Double = 0.0,
-    val tempo: Double = 1.0,
+    val az: Double = 0.0,
+    val el: Double = 0.0,
+    val enabled: Boolean = true
+)
+
+/** 整个编辑工程（可撤销）。 */
+private data class Project(
+    val tracks: List<TTrack> = emptyList(),
+    val gainDb: Double = 0.0,
     val bassDb: Int = 0,
     val trebleDb: Int = 0,
     val denoise: Boolean = false,
     val loudnorm: Boolean = false,
-    val spatial: SpatialSpec? = null
+    val rotation: Double = 0.0
 )
 
-private fun removeRange(segs: List<Pair<Double, Double>>, a: Double, b: Double): List<Pair<Double, Double>> {
-    val out = ArrayList<Pair<Double, Double>>()
-    for ((s, e) in segs) {
-        if (e <= a || s >= b) { out.add(s to e); continue }
-        if (s < a) out.add(s to a)
-        if (e > b) out.add(b to e)
+private const val MAX_TRACKS = 24
+
+private fun totalDur(p: Project): Double {
+    var t = 0.0
+    for (tr in p.tracks) for (c in tr.clips) {
+        val e = c.at + c.len
+        if (e > t) t = e
     }
-    return out.filter { it.second - it.first > 0.02 }
+    return t
 }
 
-/** 距 0 最近的零点（避免删剪辑点爆音）。 */
-private fun snapZero(segs: List<Pair<Double, Double>>, dur: Double): List<Pair<Double, Double>> =
-    segs.map { (a, b) -> a.coerceIn(0.0, dur) to b.coerceIn(0.0, dur) }
-        .filter { it.second - it.first > 0.02 }
+private fun Project.toSpatial(): SpatialSpec {
+    val sp = SpatialSpec()
+    sp.binaural = true
+    sp.rotationDegPerSec = rotation
+    for (tr in tracks) {
+        val t = SpatialSpec.Tap(tr.channel, 0, tr.az, tr.el, tr.gainDb)
+        t.enabled = tr.enabled
+        t.clips = tr.clips.map { Clip(it.srcStart, it.srcEnd, it.at) }
+        sp.taps.add(t)
+    }
+    return sp
+}
 
+private fun spatialToProject(sp: SpatialSpec, base: Project, duration: Double): Project {
+    val tracks = sp.taps.map { t ->
+        val clips = t.clips?.map { TClip(it.srcStart, it.srcEnd, it.at) }.orEmpty()
+            .ifEmpty { listOf(TClip(0.0, duration, 0.0)) }
+        TTrack(
+            clips = clips, channel = t.channel, gainDb = t.gainDb,
+            az = t.azimuth, el = t.elevation, enabled = t.enabled
+        )
+    }
+    return base.copy(tracks = tracks, rotation = sp.rotationDegPerSec)
+}
+
+/** 抽波形：整条源压成 600 个峰值（够画多轨小波形，内存很小）。 */
 private fun computePeaks(ctx: android.content.Context, path: String, buckets: Int): FloatArray? {
     val raw = File(ctx.cacheDir, "waveform_${System.currentTimeMillis()}.raw")
     val args = arrayOf(
@@ -108,6 +148,20 @@ private fun computePeaks(ctx: android.content.Context, path: String, buckets: In
     return out
 }
 
+private fun fmtTime(sec: Double): String {
+    val s = max(0.0, sec)
+    val m = (s / 60).toInt()
+    val r = s - m * 60
+    return if (m > 0) "%d:%04.1f".format(m, r) else "%.1fs".format(r)
+}
+
+private fun fmtRuler(sec: Double): String {
+    val s = max(0.0, sec)
+    val m = (s / 60).toInt()
+    val r = ((s - m * 60) + 0.0001).toInt()
+    return "%d:%02d".format(m, r)
+}
+
 @Composable
 fun AudioEditor(
     path: String,
@@ -116,22 +170,29 @@ fun AudioEditor(
     onExported: () -> Unit
 ) {
     val ctx = LocalContext.current
+    val density = LocalDensity.current
     var info by remember { mutableStateOf<MediaInfo?>(null) }
     var peaks by remember { mutableStateOf<FloatArray?>(null) }
     var loading by remember { mutableStateOf(true) }
-    var state by remember { mutableStateOf(Edits()) }
-    val undoStack = remember { mutableStateListOf<Edits>() }
-    val redoStack = remember { mutableStateListOf<Edits>() }
-    var selA by remember { mutableDoubleStateOf(0.0) }
-    var selB by remember { mutableDoubleStateOf(0.0) }
-    var clip by remember { mutableStateOf<Pair<Double, Double>?>(null) }
-    var showSpatial by remember { mutableStateOf(false) }
-    var fmt by remember { mutableIntStateOf(0) }
+    var project by remember { mutableStateOf(Project()) }
+    val undoStack = remember { mutableStateListOf<Project>() }
+    val redoStack = remember { mutableStateListOf<Project>() }
+    var editBase by remember { mutableStateOf<Project?>(null) }
+    var selTrack by remember { mutableIntStateOf(-1) }
+    var selClip by remember { mutableIntStateOf(-1) }
+    var playhead by remember { mutableDoubleStateOf(0.0) }
+    var pps by remember { mutableFloatStateOf(40f) }
     var playState by remember { mutableIntStateOf(0) }
-    var editBase by remember { mutableStateOf<Edits?>(null) }
+    var fmt by remember { mutableIntStateOf(0) }
+    var showFx by remember { mutableStateOf(false) }
+    var showSpatial by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf("") }
+    val hScroll = rememberScrollState()
 
     val duration = info?.duration ?: 0.0
+    val total = totalDur(project)
+    val selTrackObj = project.tracks.getOrNull(selTrack)
+    val selClipObj = selTrackObj?.clips?.getOrNull(selClip)
 
     LaunchedEffect(path) {
         loading = true
@@ -143,73 +204,157 @@ fun AudioEditor(
         }
         info = res.first
         peaks = res.second
-        state = Edits(segments = if (res.first != null && res.first!!.duration > 0)
-            listOf(0.0 to res.first!!.duration) else emptyList())
+        val d = res.first?.duration ?: 0.0
+        project = Project(tracks = if (d > 0.0) listOf(TTrack(clips = listOf(TClip(0.0, d, 0.0)))) else emptyList())
+        undoStack.clear(); redoStack.clear()
+        selTrack = -1; selClip = -1; playhead = 0.0; pps = 40f
         loading = false
     }
 
     DisposableEffect(Unit) { onDispose { Preview.stop() } }
 
-    fun commit(new: Edits) {
-        editBase = null
-        if (new == state) return
-        undoStack.add(state)
+    fun pushUndo(base: Project) {
+        undoStack.add(base)
         if (undoStack.size > 40) undoStack.removeAt(0)
         redoStack.clear()
-        state = new
     }
 
-    // 拖动滑杆时实时改声音，松手才记一步撤销，避免每一像素都进撤销栈
-    fun beginEdit() {
-        if (editBase == null) editBase = state
+    fun stopPlayback() {
+        if (playState != 0) {
+            Preview.stop()
+            playState = 0
+        }
     }
 
-    fun liveEdit(new: Edits) {
+    fun commit(new: Project) {
+        editBase = null
+        if (new == project) return
+        stopPlayback()
+        pushUndo(project)
+        project = new
+    }
+
+    fun beginEdit() { if (editBase == null) editBase = project }
+
+    fun live(new: Project) {
         beginEdit()
-        state = new
+        project = new
     }
 
     fun endEdit() {
         val base = editBase ?: return
         editBase = null
-        if (base != state) {
-            undoStack.add(base)
-            if (undoStack.size > 40) undoStack.removeAt(0)
-            redoStack.clear()
+        if (base != project) {
+            stopPlayback()
+            pushUndo(base)
         }
     }
 
-    fun buildSpec(): Spec? {
-        val mi = info ?: return null
-        val s = Spec.audio(path, "")
+    fun updateClip(ti: Int, ci: Int, f: (TClip) -> TClip) {
+        val tr = project.tracks.getOrNull(ti) ?: return
+        val c = tr.clips.getOrNull(ci) ?: return
+        val n = f(c)
+        val tr2 = tr.copy(clips = tr.clips.toMutableList().also { it[ci] = n })
+        val list = project.tracks.toMutableList().also { it[ti] = tr2 }
+        live(project.copy(tracks = list))
+    }
+
+    fun updateTrack(ti: Int, f: (TTrack) -> TTrack) {
+        val tr = project.tracks.getOrNull(ti) ?: return
+        val list = project.tracks.toMutableList().also { it[ti] = f(tr) }
+        live(project.copy(tracks = list))
+    }
+
+    fun clampSel() {
+        if (selTrack !in project.tracks.indices) { selTrack = -1; selClip = -1; return }
+        val n = project.tracks[selTrack].clips.size
+        if (selClip !in 0 until n) { selClip = -1 }
+    }
+
+    fun splitAtPlayhead() {
+        if (selClipObj == null) return
+        val t = playhead
+        val local = t - selClipObj.at
+        if (local <= 0.05 || local >= selClipObj.len - 0.05) {
+            err = "把播放头放在片段中间再分割"
+            return
+        }
+        err = ""
+        val a = TClip(selClipObj.srcStart, selClipObj.srcStart + local, selClipObj.at)
+        val b = TClip(selClipObj.srcStart + local, selClipObj.srcEnd, t)
+        val tr = project.tracks[selTrack]
+        val clips = tr.clips.toMutableList().also { it.removeAt(selClip); it.add(selClip, b); it.add(selClip, a) }
+        commit(project.copy(tracks = project.tracks.toMutableList().also { it[selTrack] = tr.copy(clips = clips) }))
+    }
+
+    fun deleteSelected() {
+        if (selClipObj == null) return
+        err = ""
+        val tr = project.tracks[selTrack]
+        val clips = tr.clips.toMutableList().also { it.removeAt(selClip) }
+        val tracks = project.tracks.toMutableList().also { if (clips.isEmpty()) it.removeAt(selTrack) else it[selTrack] = tr.copy(clips = clips) }
+        commit(project.copy(tracks = tracks))
+        clampSel()
+    }
+
+    fun duplicateSelected() {
+        if (selClipObj == null) return
+        err = ""
+        val c = selClipObj
+        val copy = TClip(c.srcStart, c.srcEnd, c.at + c.len)
+        val tr = project.tracks[selTrack]
+        val clips = tr.clips.toMutableList().also { it.add(selClip + 1, copy) }
+        commit(project.copy(tracks = project.tracks.toMutableList().also { it[selTrack] = tr.copy(clips = clips) }))
+        selClip += 1
+    }
+
+    fun addTrack() {
+        if (duration <= 0.05) return
+        if (project.tracks.size >= MAX_TRACKS) { err = "声轨太多了，最多 $MAX_TRACKS 条"; return }
+        err = ""
+        val tr = TTrack(clips = listOf(TClip(0.0, duration, 0.0)))
+        commit(project.copy(tracks = project.tracks + tr))
+        selTrack = project.tracks.size - 1
+        selClip = 0
+    }
+
+    fun splitChannels() {
+        val tr = selTrackObj ?: return
+        if (tr.channel != SpatialSpec.Channel.BOTH) return
+        err = ""
+        val left = TTrack(tr.clips, SpatialSpec.Channel.LEFT, 0.0, 270.0, tr.el, tr.enabled)
+        val right = TTrack(tr.clips, SpatialSpec.Channel.RIGHT, 0.0, 90.0, tr.el, tr.enabled)
+        val tracks = project.tracks.toMutableList().also { it.removeAt(selTrack); it.add(selTrack, right); it.add(selTrack, left) }
+        commit(project.copy(tracks = tracks))
+        selClip = -1
+    }
+
+    fun buildSpec(outPath: String): Spec {
+        val s = Spec.audio(path, outPath)
         s.audioCodec = when (fmt) { 0 -> "aac"; 1 -> "libmp3lame"; 2 -> "flac"; else -> "pcm_s16le" }
         if (fmt == 0 || fmt == 1) s.bitrateKbps = 192
-        s.segments = state.segments.map { Segment(it.first, it.second) }
-        s.fadeIn = state.fadeIn
-        s.fadeOut = state.fadeOut
-        s.gainDb = state.gainDb
-        s.tempo = state.tempo
-        s.bassDb = state.bassDb
-        s.trebleDb = state.trebleDb
-        s.denoise = state.denoise
-        s.loudnorm = state.loudnorm
-        s.spatial = state.spatial
-        s.hrtfDir = if (state.spatial != null) Hrtf.dir(ctx) else null
-        s.info = mi
+        s.spatial = project.toSpatial()
+        s.hrtfDir = Hrtf.dir(ctx)
+        s.gainDb = project.gainDb
+        s.bassDb = project.bassDb
+        s.trebleDb = project.trebleDb
+        s.denoise = project.denoise
+        s.loudnorm = project.loudnorm
+        s.info = info
         s.threads = Prefs(ctx).threads()
         return s
     }
 
-    fun doPreview() {
-        if (playState == 2) { Preview.stop(); playState = 0; return }
-        if (state.segments.isEmpty()) { err = "没有保留任何片段"; return }
-        val spec = buildSpec() ?: return
+    fun doPlay() {
+        if (playState != 0) { stopPlayback(); return }
+        if (project.tracks.isEmpty() || total <= 0.05) { err = "时间轴是空的"; return }
+        val spec = buildSpec("")
         playState = 1; err = ""
         Thread {
-            val f = Preview.renderSpec(ctx, spec)
+            val f = Preview.renderSpec(ctx, spec, seconds = 60)
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 if (f == null) {
-                    playState = 0; err = "试听渲染失败"
+                    playState = 0; err = "试听渲染失败（可能片段外面没有内容？）"
                 } else {
                     val ok = Preview.play(f) { playState = 0 }
                     if (ok) playState = 2 else { playState = 0; err = "播放失败" }
@@ -218,16 +363,37 @@ fun AudioEditor(
         }.start()
     }
 
+    // 试听时让播放头跟着走
+    LaunchedEffect(playState) {
+        if (playState == 2) {
+            while (true) {
+                val ms = Preview.positionMs()
+                playhead = (ms / 1000.0).coerceIn(0.0, max(total, 0.01))
+                if (playState != 2) break
+                delay(50)
+            }
+        }
+    }
+
+    // 试听时若播放头走出屏幕，把时间轴滚过去
+    LaunchedEffect(playState, playhead) {
+        if (playState == 2) {
+            val px = with(density) { (playhead * pps).toFloat().dp.toPx() }
+            val target = (px - with(density) { 100.dp.toPx() }).toInt().coerceIn(0, hScroll.maxValue)
+            if (abs(hScroll.value - target) > with(density) { 80.dp.toPx() }) hScroll.scrollTo(target)
+        }
+    }
+
     fun doExport() {
-        if (state.segments.isEmpty()) { err = "没有保留任何片段"; return }
-        val spec = buildSpec() ?: return
+        if (project.tracks.isEmpty() || total <= 0.05) { err = "时间轴是空的"; return }
+        stopPlayback()
         val prefs = Prefs(ctx)
         val dir = prefs.resolvedOutDir(ctx)
         if (!dir.exists()) dir.mkdirs()
         val ext = when (fmt) { 0 -> ".m4a"; 1 -> ".mp3"; 2 -> ".flac"; else -> ".wav" }
         val base = displayName.substringBeforeLast('.').ifEmpty { "audio" } + "-编辑"
         val out = Fs.unique(dir, base + ext, false)
-        spec.output = out.absolutePath
+        val spec = buildSpec(out.absolutePath)
         val task = Task(System.currentTimeMillis(), Item.ofFile(File(path)), out.name, out, spec, "编辑器")
         Queue.get(ctx).addAll(listOf(task))
         onExported()
@@ -237,17 +403,36 @@ fun AudioEditor(
         Column(Modifier.fillMaxSize()) {
             // 顶栏
             Row(
-                Modifier.fillMaxWidth().padding(start = 14.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+                Modifier.fillMaxWidth().padding(start = 6.dp, end = 12.dp, top = 8.dp, bottom = 0.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                androidx.compose.material3.IconButton(onClick = onClose) {
+                IconButton(onClick = onClose) {
                     AppIcon(R.drawable.ic_arrow_left, "返回", size = 22.dp)
                 }
-                Spacer(Modifier.width(2.dp))
                 Text(
                     displayName, style = T15.copy(fontWeight = FontWeight.SemiBold),
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
                 )
+                IconButton(onClick = {
+                    if (undoStack.isNotEmpty()) {
+                        stopPlayback()
+                        redoStack.add(project)
+                        project = undoStack.removeAt(undoStack.size - 1)
+                        clampSel()
+                    }
+                }, enabled = undoStack.isNotEmpty()) {
+                    AppIcon(R.drawable.ic_undo_2, "撤销", tint = if (undoStack.isNotEmpty()) TextHi else TextLow, size = 20.dp)
+                }
+                IconButton(onClick = {
+                    if (redoStack.isNotEmpty()) {
+                        stopPlayback()
+                        undoStack.add(project)
+                        project = redoStack.removeAt(redoStack.size - 1)
+                        clampSel()
+                    }
+                }, enabled = redoStack.isNotEmpty()) {
+                    AppIcon(R.drawable.ic_redo_2, "重做", tint = if (redoStack.isNotEmpty()) TextHi else TextLow, size = 20.dp)
+                }
             }
 
             if (loading) {
@@ -259,139 +444,162 @@ fun AudioEditor(
                     Text("读不了这个音频文件", style = T13.copy(color = Bad))
                 }
             } else {
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                    // 波形
-                    Waveform(
-                        peaks = peaks,
-                        duration = duration,
-                        segments = state.segments,
-                        selA = selA, selB = selB,
-                        modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(130.dp),
-                        onSelStart = { t -> selA = t; selB = t },
-                        onSelMove = { t -> selB = t },
-                        onSelEnd = { if (selA > selB) { val x = selA; selA = selB; selB = x } }
-                    )
-                    val selLen = abs(selB - selA)
-                    Text(
-                        if (selLen > 0.05) "选中 ${fmtTime(min(selA, selB))} – ${fmtTime(max(selA, selB))}（${fmtTime(selLen)}）"
-                        else "在波形上拖动，选一段",
-                        style = T11, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
-                    )
-
-                    // 剪辑按钮
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        EditBtn("保留选中", enabled = selLen > 0.05) {
-                            commit(state.copy(segments = snapZero(listOf(min(selA, selB) to max(selA, selB)), duration)))
-                        }
-                        EditBtn("删除选中", enabled = selLen > 0.05) {
-                            commit(state.copy(segments = removeRange(state.segments, min(selA, selB), max(selA, selB))))
-                        }
-                        EditBtn("复制", enabled = selLen > 0.05) {
-                            clip = min(selA, selB) to max(selA, selB)
-                        }
-                        EditBtn("粘贴到末尾", enabled = clip != null) {
-                            val c = clip ?: return@EditBtn
-                            commit(state.copy(segments = state.segments + (c.first to c.second)))
-                        }
-                        EditBtn("全选", enabled = duration > 0.05) {
-                            selA = 0.0; selB = duration
-                        }
-                        EditBtn("撤销", enabled = undoStack.isNotEmpty()) {
-                            if (undoStack.isNotEmpty()) {
-                                redoStack.add(state)
-                                state = undoStack.removeAt(undoStack.size - 1)
-                            }
-                        }
-                        EditBtn("重做", enabled = redoStack.isNotEmpty()) {
-                            if (redoStack.isNotEmpty()) {
-                                undoStack.add(state)
-                                state = redoStack.removeAt(redoStack.size - 1)
-                            }
-                        }
-                        EditBtn(
-                            "还原",
-                            enabled = state != Edits(segments = listOf(0.0 to duration))
+                // 走带：播放 + 时间 + 缩放
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { doPlay() }, enabled = playState != 1) {
+                        Box(
+                            Modifier.size(34.dp).clip(RoundedCornerShape(17.dp)).background(Accent),
+                            contentAlignment = Alignment.Center
                         ) {
-                            commit(Edits(segments = listOf(0.0 to duration)))
-                            selA = 0.0; selB = 0.0
+                            AppIcon(
+                                if (playState == 2) R.drawable.ic_pause else R.drawable.ic_play,
+                                if (playState == 2) "暂停" else "试听", tint = OnAccent, size = 18.dp
+                            )
                         }
                     }
-
-                    // 效果
                     Text(
-                        "效果",
-                        style = T11, modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp)
+                        "${fmtTime(playhead)} / ${fmtTime(total)}",
+                        style = T13.copy(fontWeight = FontWeight.Medium), modifier = Modifier.width(112.dp)
                     )
-                    EdSlider("淡入", state.fadeIn.toFloat(), 0f..min(5.0, duration).toFloat(), "%.1fs".format(state.fadeIn),
-                        onChange = { v -> liveEdit(state.copy(fadeIn = v.toDouble())) },
-                        onChangeFinished = { endEdit() })
-                    EdSlider("淡出", state.fadeOut.toFloat(), 0f..min(5.0, duration).toFloat(), "%.1fs".format(state.fadeOut),
-                        onChange = { v -> liveEdit(state.copy(fadeOut = v.toDouble())) },
-                        onChangeFinished = { endEdit() })
-                    EdSlider("音量", state.gainDb.toFloat(), -24f..12f, "%+.1f dB".format(state.gainDb),
-                        onChange = { v -> liveEdit(state.copy(gainDb = (Math.round(v * 10.0) / 10.0))) },
-                        onChangeFinished = { endEdit() })
-                    EdSlider("速度", state.tempo.toFloat(), 0.5f..2.0f, "%.2fx".format(state.tempo),
-                        onChange = { v -> liveEdit(state.copy(tempo = (Math.round(v *100.0) / 100.0))) },
-                        onChangeFinished = { endEdit() })
-                    EdSlider("低音", state.bassDb.toFloat(), -12f..12f, "%+d dB".format(state.bassDb),
-                        onChange = { v -> liveEdit(state.copy(bassDb = v.roundToInt())) },
-                        onChangeFinished = { endEdit() })
-                    EdSlider("高音", state.trebleDb.toFloat(), -12f..12f, "%+d dB".format(state.trebleDb),
-                        onChange = { v -> liveEdit(state.copy(trebleDb = v.roundToInt())) },
-                        onChangeFinished = { endEdit() })
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Toggle("降噪", state.denoise) { commit(state.copy(denoise = it)) }
-                        Toggle("响度归一", state.loudnorm) { commit(state.copy(loudnorm = it)) }
+                    if (playState == 1) {
+                        Text("生成试听…", style = T11, modifier = Modifier.weight(1f))
+                    } else {
+                        Spacer(Modifier.weight(1f))
                     }
-
-                    // 空间声场 + 试听
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("空间声场", style = T15)
-                            Text(spatialSummary(state.spatial), style = T11)
-                        }
-                        EditBtn(if (state.spatial == null) "设置 3D" else "调整") { showSpatial = true }
-                        Spacer(Modifier.width(8.dp))
-                        EditBtn(when (playState) { 1 -> "渲染中…"; 2 -> "停止"; else -> "试听" },
-                            enabled = playState != 1) { doPreview() }
+                    IconButton(onClick = { pps = (pps * 0.75f).coerceAtLeast(16f) }, enabled = pps > 16f) {
+                        AppIcon(R.drawable.ic_zoom_out, "缩小", tint = TextMid, size = 20.dp)
                     }
-                    Spacer(Modifier.height(8.dp))
+                    IconButton(onClick = { pps = (pps * 1.33f).coerceAtMost(160f) }, enabled = pps < 160f) {
+                        AppIcon(R.drawable.ic_zoom_in, "放大", tint = TextMid, size = 20.dp)
+                    }
                 }
 
-                // 底部：格式 + 导出
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
-                    if (err.isNotEmpty()) Text(err, style = T11.copy(color = Bad))
+                // 时间轴
+                Box(Modifier.weight(1f).fillMaxWidth().horizontalScroll(hScroll)) {
+                    val contentW = (max(total, 1.0) * pps).toFloat()
+                    val rowH = 64
+                    val contentH = 24 + project.tracks.size * rowH
+                    Box(Modifier.width(contentW.dp).height(contentH.dp)) {
+                        Column {
+                            Ruler(total, pps) { t ->
+                                playhead = t.coerceIn(0.0, max(total, 0.0))
+                            }
+                            project.tracks.forEachIndexed { ti, tr ->
+                                TrackRow(
+                                    ti, tr, total, pps, duration, peaks, selTrack, selClip,
+                                    onSelect = { ci -> selTrack = ti; selClip = ci },
+                                    onDragStart = { beginEdit() },
+                                    onClipDrag = { ci, nc -> updateClip(ti, ci, { nc }) },
+                                    onDragEnd = { endEdit() }
+                                )
+                            }
+                        }
+                        // 播放头
+                        Box(
+                            Modifier.offset(x = (playhead * pps).toFloat().dp).width(2.dp).fillMaxHeight()
+                                .background(Accent)
+                        )
+                    }
+                }
+
+                // 底部：选中 + 工具 + 效果 + 导出
+                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                    if (err.isNotEmpty()) Text(err, style = T11.copy(color = Bad), modifier = Modifier.padding(bottom = 4.dp))
+
                     Row(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("导出", style = T11)
-                        listOf("M4A", "MP3", "FLAC", "WAV").forEachIndexed { i, n ->
-                            Toggle(n, fmt == i) { fmt = i }
+                        if (selClipObj != null) {
+                            ToolBtn("分割", R.drawable.ic_scissors) { splitAtPlayhead() }
+                            ToolBtn("复制", R.drawable.ic_copy) { duplicateSelected() }
+                            ToolBtn("删除", R.drawable.ic_trash) { deleteSelected() }
+                            ToolBtn(
+                                if (selTrackObj?.enabled == true) "静音" else "取消静音",
+                                if (selTrackObj?.enabled == true) R.drawable.ic_volume_2 else R.drawable.ic_volume_x
+                            ) {
+                                val newEnabled = selTrackObj?.enabled == true
+                                beginEdit()
+                                updateTrack(selTrack) { it.copy(enabled = !newEnabled) }
+                                endEdit()
+                            }
+                            if (selTrackObj?.channel == SpatialSpec.Channel.BOTH) {
+                                ToolBtn("拆左右", R.drawable.ic_split) { splitChannels() }
+                            }
+                        } else {
+                            ToolBtn("加声轨", R.drawable.ic_plus) { addTrack() }
                         }
-                        val outDur = state.segments.sumOf { it.second - it.first } / state.tempo
-                        Text("约 ${fmtTime(outDur)}", style = T11, modifier = Modifier.padding(start = 6.dp))
+                        ToolBtn("3D", R.drawable.ic_rotate_3d) { showSpatial = true }
+                        ToolBtn(if (showFx) "收起效果" else "效果", R.drawable.ic_sliders_horizontal) { showFx = !showFx }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Box(
-                        Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(24.dp))
-                            .background(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Violet, Cyan)))
-                            .clickable { doExport() },
-                        contentAlignment = Alignment.Center
+
+                    if (showFx) {
+                        Column(Modifier.padding(top = 4.dp)) {
+                            EdSlider("整体音量", project.gainDb.toFloat(), -24f..12f, "%+.1f dB".format(project.gainDb),
+                                onChange = { v -> live(project.copy(gainDb = (Math.round(v * 10.0) / 10.0))) },
+                                onChangeFinished = { endEdit() })
+                            EdSlider("低音", project.bassDb.toFloat(), -12f..12f, "%+d dB".format(project.bassDb),
+                                onChange = { v -> live(project.copy(bassDb = v.roundToInt())) },
+                                onChangeFinished = { endEdit() })
+                            EdSlider("高音", project.trebleDb.toFloat(), -12f..12f, "%+d dB".format(project.trebleDb),
+                                onChange = { v -> live(project.copy(trebleDb = v.roundToInt())) },
+                                onChangeFinished = { endEdit() })
+                            Row(Modifier.padding(top = 2.dp, bottom = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ToolChip("降噪", project.denoise) { v ->
+                                    commit(project.copy(denoise = v))
+                                }
+                                ToolChip("响度归一", project.loudnorm) { v ->
+                                    commit(project.copy(loudnorm = v))
+                                }
+                            }
+                        }
+                    }
+
+                    if (selTrackObj != null) {
+                        val tr = selTrackObj
+                        EdSlider("轨音量", tr.gainDb.toFloat(), -24f..6f, "%+.1f dB".format(tr.gainDb),
+                            onChange = { v ->
+                                live(project.copy(tracks = project.tracks.toMutableList().also {
+                                    it[selTrack] = tr.copy(gainDb = (Math.round(v * 10.0) / 10.0))
+                                }))
+                            },
+                            onChangeFinished = { endEdit() })
+                    }
+
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("导出", style = T15.copy(color = OnAccent, fontWeight = FontWeight.Bold))
+                        Text("导出格式", style = T11)
+                        listOf("M4A", "MP3", "FLAC", "WAV").forEachIndexed { i, n ->
+                            ToolChip(n, fmt == i) { _ -> fmt = i }
+                        }
+                        Text("总长 ${fmtTime(total)}", style = T11, modifier = Modifier.padding(start = 4.dp))
                     }
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        SecondaryButton(
+                            text = if (playState == 1) "生成中…" else "试听",
+                            onClick = { doPlay() },
+                            enabled = playState != 1,
+                            modifier = Modifier.weight(1f),
+                            icon = if (playState == 2) R.drawable.ic_square else R.drawable.ic_play
+                        )
+                        PrimaryButton(
+                            text = "导出",
+                            onClick = { doExport() },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Text(
+                        "试听只渲染前 60 秒，导出是整条时间轴",
+                        style = T11, modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                    )
                 }
             }
         }
@@ -399,9 +607,15 @@ fun AudioEditor(
         if (showSpatial) {
             Box(Modifier.fillMaxSize().background(Bg)) {
                 SpatialEditor(
-                    initial = state.spatial,
+                    initial = project.toSpatial(),
                     previewPath = path,
-                    onApply = { sp -> commit(state.copy(spatial = sp)); showSpatial = false },
+                    onApply = { sp ->
+                        if (sp != null) {
+                            val next = spatialToProject(sp, project, duration)
+                            if (next != project) { pushUndo(project); project = next; clampSel() }
+                        }
+                        showSpatial = false
+                    },
                     onClose = { showSpatial = false }
                 )
             }
@@ -409,125 +623,230 @@ fun AudioEditor(
     }
 }
 
-private fun spatialSummary(sp: SpatialSpec?): String {
-    if (sp == null) return "关"
-    val n = sp.taps.count { it.enabled }
-    val rot = when {
-        sp.rotationDegPerSec > 0 -> " · 顺时针"
-        sp.rotationDegPerSec < 0 -> " · 逆时针"
-        else -> ""
-    }
-    return "$n 条声轨$rot"
-}
+// ---------------- 时间轴组件 ----------------
 
-private fun fmtTime(sec: Double): String {
-    val s = max(0.0, sec)
-    val m = (s / 60).toInt()
-    val r = s - m * 60
-    return if (m > 0) "%d:%04.1f".format(m, r) else "%.1fs".format(r)
+@Composable
+private fun Ruler(total: Double, pps: Float, onSeek: (Double) -> Unit) {
+    val colors = LocalXingColors.current
+    val density = LocalDensity.current.density
+    val measurer = rememberTextMeasurer()
+    val labelStyle = T11.copy(color = TextLow)
+    val latestOnSeek by rememberUpdatedState(onSeek)
+    Canvas(
+        Modifier.width((max(total, 1.0) * pps).toFloat().dp).height(24.dp)
+            .pointerInput(pps) {
+                detectDragGestures(
+                    onDragStart = { pos ->
+                        latestOnSeek((pos.x / (pps * density)).toDouble())
+                    },
+                    onDrag = { change, _ ->
+                        change.consume()
+                        latestOnSeek((change.position.x / (pps * density)).toDouble())
+                    }
+                )
+            }
+            .pointerInput(pps) {
+                detectTapGestures { pos ->
+                    latestOnSeek((pos.x / (pps * density)).toDouble())
+                }
+            }
+    ) {
+        val step = when {
+            pps >= 80f -> 0.5
+            pps >= 40f -> 1.0
+            pps >= 20f -> 5.0
+            else -> 10.0
+        }
+        val w = size.width
+        var t = 0.0
+        while (t <= total + 1e-6) {
+            val x = (t * pps * density)
+            drawLine(
+                colors.line,
+                Offset(x, size.height * 0.45f), Offset(x, size.height),
+                strokeWidth = 1.dp.toPx()
+            )
+            if (t == 0.0 || step >= 1.0) {
+                val layout = measurer.measure(fmtRuler(t), labelStyle)
+                if (x + layout.size.width < w + 2f) {
+                    drawText(layout, topLeft = Offset(x + 3.dp.toPx(), 0f))
+                }
+            }
+            t += step
+        }
+    }
 }
 
 @Composable
-private fun Waveform(
-    peaks: FloatArray?,
-    duration: Double,
-    segments: List<Pair<Double, Double>>,
-    selA: Double, selB: Double,
-    modifier: Modifier = Modifier,
-    onSelStart: (Double) -> Unit,
-    onSelMove: (Double) -> Unit,
-    onSelEnd: () -> Unit
+private fun TrackRow(
+    ti: Int, track: TTrack, total: Double, pps: Float, duration: Double, peaks: FloatArray?,
+    selTrack: Int, selClip: Int,
+    onSelect: (Int) -> Unit,
+    onDragStart: () -> Unit,
+    onClipDrag: (Int, TClip) -> Unit,
+    onDragEnd: () -> Unit
 ) {
     val colors = LocalXingColors.current
-    Canvas(
-        modifier.clip(RoundedCornerShape(14.dp)).background(Surface)
-            .pointerInput(duration) {
+    Box(
+        Modifier.width((max(total, 1.0) * pps).toFloat().dp).height(64.dp)
+    ) {
+        Box(
+            Modifier.matchParentSize().padding(vertical = 2.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(
+                    if (ti == selTrack) colors.surface2.copy(alpha = 0.55f)
+                    else colors.surface.copy(alpha = 0.55f)
+                )
+        )
+        track.clips.forEachIndexed { ci, c ->
+            ClipBox(
+                c, selected = ti == selTrack && ci == selClip,
+                pps = pps, duration = duration, peaks = peaks,
+                onSelect = { onSelect(ci) },
+                onDragStart = onDragStart,
+                onDrag = { nc -> onClipDrag(ci, nc) },
+                onDragEnd = onDragEnd,
+                modifier = Modifier.offset(x = (c.at * pps).toFloat().dp).width(max(6.0, c.len * pps).toFloat().dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ClipBox(
+    clip: TClip,
+    selected: Boolean,
+    pps: Float,
+    duration: Double,
+    peaks: FloatArray?,
+    onSelect: () -> Unit,
+    onDragStart: () -> Unit,
+    onDrag: (TClip) -> Unit,
+    onDragEnd: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalXingColors.current
+    val view = LocalView.current
+    val latestClip by rememberUpdatedState(clip)
+    val latestSelect by rememberUpdatedState(onSelect)
+    val latestDragStart by rememberUpdatedState(onDragStart)
+    val latestDrag by rememberUpdatedState(onDrag)
+    val latestDragEnd by rememberUpdatedState(onDragEnd)
+
+    Box(
+        modifier
+            .height(60.dp)
+            .padding(vertical = 2.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) colors.accent.copy(alpha = 0.16f) else colors.surface2)
+            .border(if (selected) 2.dp else 1.dp, if (selected) colors.accent else colors.line, RoundedCornerShape(8.dp))
+            .pointerInput(pps) { detectTapGestures { latestSelect() } }
+            .pointerInput(pps, duration) {
+                var mode = 0 // 1=左边裁剪 2=右边裁剪 3=移动
+                var base = latestClip
+                var accum = 0f
                 detectDragGestures(
-                    onDragStart = { p ->
-                        val t = ((p.x / size.width.toFloat()).coerceIn(0f, 1f) * duration).toDouble()
-                        onSelStart(t)
+                    onDragStart = { pos ->
+                        base = latestClip
+                        accum = 0f
+                        val edge = 20.dp.toPx()
+                        mode = when {
+                            pos.x <= edge -> 1
+                            pos.x >= size.width - edge -> 2
+                            else -> 3
+                        }
+                        latestDragStart()
+                        Haptics.light(view)
                     },
-                    onDrag = { change, _ ->
-                        val t = ((change.position.x / size.width.toFloat()).coerceIn(0f, 1f) * duration).toDouble()
-                        change.consume(); onSelMove(t)
+                    onDrag = { change, amount ->
+                        change.consume()
+                        accum += amount.x
+                        val d = (accum / (pps * density)).toDouble()
+                        val c = base
+                        val nc = when (mode) {
+                            1 -> {
+                                // 拖左边：片段起点跟着动，源起点也动，右边不动
+                                var dd = d
+                                dd = dd.coerceAtLeast(-min(c.at, c.srcStart))
+                                dd = dd.coerceAtMost(c.len - 0.1)
+                                TClip(c.srcStart + dd, c.srcEnd, (c.at + dd).coerceAtLeast(0.0))
+                            }
+                            2 -> {
+                                // 拖右边：只改源终点
+                                val end = (c.srcEnd + d).coerceIn(c.srcStart + 0.1, max(duration, c.srcStart + 0.1))
+                                TClip(c.srcStart, end, c.at)
+                            }
+                            else -> {
+                                TClip(c.srcStart, c.srcEnd, (c.at + d).coerceAtLeast(0.0))
+                            }
+                        }
+                        latestDrag(nc)
                     },
-                    onDragEnd = { onSelEnd() },
-                    onDragCancel = { onSelEnd() }
+                    onDragEnd = { latestDragEnd(); Haptics.medium(view) },
+                    onDragCancel = { latestDragEnd() }
                 )
             }
     ) {
-        val w = size.width
-        val h = size.height
-        val cy = h / 2f
-
-        val pk = peaks
-        if (pk != null && pk.isNotEmpty()) {
-            val n = pk.size
-            var x = 0f
-            while (x < w) {
-                val i = min((x / w * n).toInt(), n - 1)
-                val a = pk[i] * (h * 0.42f)
-                drawLine(
-                    color = colors.accent.copy(alpha = 0.85f),
-                    start = Offset(x, cy - a), end = Offset(x, cy + a),
-                    strokeWidth = 2f
-                )
-                x += 2f
+        val waveColor = if (selected) colors.accent else colors.accent.copy(alpha = 0.8f)
+        Canvas(Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 8.dp)) {
+            val pk = peaks
+            val w = size.width
+            val h = size.height
+            val cy = h / 2f
+            if (pk != null && pk.isNotEmpty() && duration > 0.05) {
+                var x = 0f
+                val bucketLen = pk.size / duration
+                while (x < w) {
+                    val t = clip.srcStart + (x / w) * clip.len
+                    val idx = (t * bucketLen).toInt().coerceIn(0, pk.size - 1)
+                    val a = pk[idx] * h * 0.48f
+                    drawLine(
+                        waveColor.copy(alpha = 0.75f),
+                        Offset(x, cy - a), Offset(x, cy + a),
+                        strokeWidth = 1.5f
+                    )
+                    x += 1.5f
+                }
             }
-        } else {
-            drawLine(colors.accent.copy(alpha = 0.25f), Offset(0f, cy), Offset(w, cy), strokeWidth = 2f)
+            drawLine(waveColor.copy(alpha = 0.25f), Offset(0f, cy), Offset(w, cy), strokeWidth = 2f)
         }
-
-        // 被删掉的区域（不在保留片段里的）压暗
-        if (duration > 0 && segments.isNotEmpty()) {
-            val segs = segments.sortedBy { it.first }
-            var cur = 0.0
-            val gaps = ArrayList<Pair<Double, Double>>()
-            for ((a, b) in segs) {
-                if (a > cur + 0.001) gaps.add(cur to a)
-                cur = max(cur, b)
-            }
-            if (cur < duration - 0.001) gaps.add(cur to duration)
-            for ((a, b) in gaps) {
-                val x1 = (a / duration * w).toFloat()
-                val x2 = (b / duration * w).toFloat()
-                drawRect(colors.scrim, Offset(x1, 0f), androidx.compose.ui.geometry.Size(x2 - x1, h))
-            }
-        }
-
-        // 选区
-        if (duration > 0 && abs(selB - selA) > 0.01) {
-            val a = min(selA, selB)
-            val b = max(selA, selB)
-            val x1 = (a / duration * w).toFloat()
-            val x2 = (b / duration * w).toFloat()
-            drawRect(colors.accent.copy(alpha = 0.12f), Offset(x1, 0f), androidx.compose.ui.geometry.Size(x2 - x1, h))
-            drawLine(colors.accent, Offset(x1, 0f), Offset(x1, h), strokeWidth = 2f)
-            drawLine(colors.accent, Offset(x2, 0f), Offset(x2, h), strokeWidth = 2f)
+        if (selected) {
+            Box(
+                Modifier.align(Alignment.CenterStart).width(9.dp).fillMaxHeight()
+                    .background(colors.accent.copy(alpha = 0.85f))
+            )
+            Box(
+                Modifier.align(Alignment.CenterEnd).width(9.dp).fillMaxHeight()
+                    .background(colors.accent.copy(alpha = 0.85f))
+            )
         }
     }
 }
 
+// ---------------- 小控件 ----------------
+
 @Composable
-private fun EditBtn(label: String, enabled: Boolean = true, onClick: () -> Unit) {
-    Text(
-        label,
-        style = T13.copy(color = if (enabled) TextHi else TextLow),
-        modifier = Modifier.clip(RoundedCornerShape(10.dp))
-            .background(Surface2)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 8.dp)
-    )
+private fun ToolBtn(label: String, icon: Int, onClick: () -> Unit) {
+    Row(
+        Modifier.clip(RoundedCornerShape(10.dp)).background(Surface2)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        AppIcon(icon, null, tint = TextHi, size = 16.dp)
+        Text(label, style = T13)
+    }
 }
 
 @Composable
-private fun Toggle(label: String, on: Boolean, onClick: (Boolean) -> Unit) {
+private fun ToolChip(label: String, on: Boolean, onClick: (Boolean) -> Unit) {
     Text(
         label,
-        style = if (on) T13.copy(color = Color.White) else T13,
+        style = T13.copy(color = if (on) OnAccent else TextMid),
         modifier = Modifier.clip(RoundedCornerShape(10.dp))
-            .background(if (on) Violet.copy(alpha = 0.38f) else Surface2)
-            .border(1.dp, if (on) Violet else Line, RoundedCornerShape(10.dp))
+            .background(if (on) Accent else Surface2)
+            .border(1.dp, if (on) Accent else Line, RoundedCornerShape(10.dp))
             .clickable { onClick(!on) }
             .padding(horizontal = 10.dp, vertical = 7.dp)
     )
@@ -543,19 +862,21 @@ private fun EdSlider(
     onChangeFinished: () -> Unit = {}
 ) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, style = T13, modifier = Modifier.width(44.dp))
+        Text(label, style = T13, modifier = Modifier.width(56.dp))
         Slider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onChange,
             onValueChangeFinished = onChangeFinished,
             valueRange = range,
             modifier = Modifier.weight(1f).height(34.dp),
-            colors = SliderDefaults.colors(thumbColor = Cyan, activeTrackColor = Violet, inactiveTrackColor = Line)
+            colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent, inactiveTrackColor = Line)
         )
-        Text(text, style = T13.copy(color = TextMid), modifier = Modifier.width(78.dp),
-            textAlign = androidx.compose.ui.text.style.TextAlign.End)
+        Text(
+            text, style = T13.copy(color = TextMid), modifier = Modifier.width(70.dp),
+            textAlign = androidx.compose.ui.text.style.TextAlign.End
+        )
     }
 }

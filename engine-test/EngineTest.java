@@ -65,7 +65,11 @@ public class EngineTest {
         videoTrimFeatures();
 
         System.out.println();
-        System.out.println("=== 8. 纯参数与 API（不跑 ffmpeg）===");
+        System.out.println("=== 8. 时间轴片段（真实 ffmpeg）===");
+        timelineFeatures();
+
+        System.out.println();
+        System.out.println("=== 9. 纯参数与 API（不跑 ffmpeg）===");
         pureArgs();
 
         System.out.println();
@@ -1780,6 +1784,75 @@ public class EngineTest {
                 throw new AssertionError("应该报错");
             } catch (IllegalArgumentException e) {
                 check(e.getMessage().contains("终点"), "错误消息应提到终点：" + e.getMessage());
+            }
+        }});
+    }
+
+    static void timelineFeatures() throws Exception {
+        t("时间轴片段：一条声轨两段 + 中间留空 → 时长与静音都对", new Body() { public void run() throws Exception {
+            String out = o("tl_gap.wav");
+            Spec s = Spec.audio(m("stereo48_av.mp4"), out);
+            s.audioCodec = "pcm_s16le";
+            SpatialSpec sp = new SpatialSpec();
+            sp.binaural = false;
+            SpatialSpec.Tap tap = new SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 0, 0, 0);
+            tap.clips = Arrays.asList(new Clip(0, 1, 0), new Clip(2, 3, 1.5));
+            sp.taps.add(tap);
+            s.spatial = sp;
+            ffmpeg(s, out);
+            decodeClean(out);
+            MediaInfo info = probe(out);
+            check(Math.abs(info.duration - 2.5) < 0.15, "最后一段结束应在 2.5s，实际 " + info.duration);
+            check(peakDbWindow(out, 1.05, 0.3) < -50.0, "1.05–1.35s 应该是空白");
+            check(peakDbWindow(out, 1.6, 0.5) > -30.0, "1.6–2.1s 应该有声");
+        }});
+
+        t("时间轴片段：两条声轨各自定位，叠加后总时长取最晚结束", new Body() { public void run() throws Exception {
+            String out = o("tl_tracks.wav");
+            Spec s = Spec.audio(m("stereo48_av.mp4"), out);
+            s.audioCodec = "pcm_s16le";
+            SpatialSpec sp = new SpatialSpec();
+            sp.binaural = false;
+            SpatialSpec.Tap a = new SpatialSpec.Tap(SpatialSpec.Channel.LEFT, 0, 270, 0, 0);
+            a.clips = Arrays.asList(new Clip(0, 1, 0));
+            SpatialSpec.Tap b = new SpatialSpec.Tap(SpatialSpec.Channel.RIGHT, 0, 90, 0, 0);
+            b.clips = Arrays.asList(new Clip(1, 3, 1.0));
+            sp.taps.add(a); sp.taps.add(b);
+            s.spatial = sp;
+            ffmpeg(s, out);
+            decodeClean(out);
+            MediaInfo info = probe(out);
+            check(Math.abs(info.duration - 3.0) < 0.2, "应约 3 秒，实际 " + info.duration);
+        }});
+
+        t("时间轴片段 + HRTF 双耳也跑得通", new Body() { public void run() throws Exception {
+            String out = o("tl_hrtf.wav");
+            Spec s = spatialSpec(m("mono441_av.mp4"), out);
+            SpatialSpec sp = new SpatialSpec();
+            sp.binaural = true;
+            SpatialSpec.Tap tap = new SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 90, 0, 0);
+            tap.clips = Arrays.asList(new Clip(1, 2, 0.5));
+            sp.taps.add(tap);
+            s.spatial = sp;
+            ffmpeg(s, out);
+            decodeClean(out);
+            MediaInfo info = probe(out);
+            check(Math.abs(info.duration - 1.5) < 0.2, "应约 1.5 秒，实际 " + info.duration);
+        }});
+
+        t("时间轴片段：负的 at / 非法时间被拒", new Body() { public void run() throws Exception {
+            Spec s = spatialSpec(m("mono441_av.mp4"), o("tl_bad.wav"));
+            SpatialSpec sp = new SpatialSpec();
+            sp.binaural = true;
+            SpatialSpec.Tap tap = new SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 0, 0, 0);
+            tap.clips = Arrays.asList(new Clip(1, 2, -1));
+            sp.taps.add(tap);
+            s.spatial = sp;
+            try {
+                FfmpegArgs.build(s);
+                throw new AssertionError("应该报错");
+            } catch (IllegalArgumentException e) {
+                check(e.getMessage().contains("时间轴"), "错误消息应提到时间轴：" + e.getMessage());
             }
         }});
     }

@@ -229,10 +229,12 @@ fun SpatialEditor(
                             SmallChip("右声道", tap.channel == SpatialSpec.Channel.RIGHT) { update { c -> c.taps[safeSel].channel = SpatialSpec.Channel.RIGHT } }
                         }
 
-                        LabeledSlider(
-                            "晚多久出现",
-                            tap.delayMs.toFloat(), 0f..2000f, "${tap.delayMs} ms"
-                        ) { v -> update { c -> c.taps[safeSel].delayMs = v.roundToInt() } }
+                        if (tap.clips == null) {
+                            LabeledSlider(
+                                "晚多久出现",
+                                tap.delayMs.toFloat(), 0f..2000f, "${tap.delayMs} ms"
+                            ) { v -> update { c -> c.taps[safeSel].delayMs = v.roundToInt() } }
+                        }
 
                         LabeledSlider(
                             "声音大小",
@@ -317,7 +319,7 @@ fun SpatialEditor(
                                 val snap = spec.copy()
                                 Thread {
                                     val handler = Handler(Looper.getMainLooper())
-                                    val live = Realtime.start(ctx, path, snap)
+                                    val live = if (snap.taps.any { it.clips != null }) false else Realtime.start(ctx, path, snap)
                                     if (live) {
                                         handler.post { if (active.get()) playState = 3 }
                                     } else {

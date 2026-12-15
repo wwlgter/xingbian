@@ -52,21 +52,24 @@ object Preview {
         return runRender(out, spec)
     }
 
-    /** 任意 Spec 试听（编辑器里带着剪辑/效果/空间声场的完整方案）。 */
-    fun renderSpec(ctx: Context, spec: Spec): File? {
+    /** 任意 Spec 试听（编辑器里带着剪辑/效果/空间声场的完整方案）。最长 [seconds] 秒。 */
+    fun renderSpec(ctx: Context, spec: Spec, seconds: Int = 20): File? {
         val out = File(ctx.cacheDir, "preview_${System.currentTimeMillis()}.m4a")
         val s = spec.copy()
         s.output = out.absolutePath
         s.audioCodec = "aac"
         s.bitrateKbps = 192
-        return runRender(out, s)
+        return runRender(out, s, seconds)
     }
 
+    /** 当前播放进度（毫秒），没在播时返回 0。 */
+    fun positionMs(): Int = try { player?.currentPosition?.coerceAtLeast(0) ?: 0 } catch (e: Exception) { 0 }
+
     /** -t 20 必须放在输出文件之前才生效。 */
-    private fun runRender(out: File, spec: Spec): File? {
+    private fun runRender(out: File, spec: Spec, seconds: Int = 20): File? {
         val args = FfmpegArgs.build(spec).toMutableList()
         args.add(args.size - 1, "-t")
-        args.add(args.size - 1, "20")
+        args.add(args.size - 1, seconds.toString())
 
         val session = try {
             FFmpegKit.executeWithArguments(args.toTypedArray())

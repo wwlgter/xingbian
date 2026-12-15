@@ -20,6 +20,8 @@ public final class SpatialSpec {
         public double elevation = 0;
         public double gainDb = 0;
         public boolean enabled = true;
+        /** 非空时：这条声轨由若干片段组成，每个片段在自己的 at 秒出现（时间轴编辑用）。 */
+        public java.util.List<Clip> clips;
 
         public Tap() {}
 
@@ -56,6 +58,7 @@ public final class SpatialSpec {
         for (Tap t : taps) {
             Tap n = new Tap(t.channel, t.delayMs, t.azimuth, t.elevation, t.gainDb);
             n.enabled = t.enabled;
+            if (t.clips != null) n.clips = new java.util.ArrayList<Clip>(t.clips);
             c.taps.add(n);
         }
         return c;

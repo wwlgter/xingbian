@@ -46,20 +46,22 @@ fun EditorHub(
             Column(
                 Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
                     .background(Brush.verticalGradient(listOf(Color(0xFF2A1F5C), Color(0xFF15122A))))
+                    .clickable { onPickFile() }
                     .padding(16.dp)
             ) {
                 Text("音频编辑器", style = T15.copy(fontWeight = FontWeight.SemiBold))
                 Spacer(Modifier.height(4.dp))
-                Text("波形剪辑 · 多轨 · 3D 空间 · 效果", style = T11)
+                Text("波形剪辑 · 多轨 · 3D", style = T11, maxLines = 1)
             }
             Column(
                 Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
                     .background(Brush.verticalGradient(listOf(Color(0xFF123A3A), Color(0xFF15122A))))
+                    .clickable { onPickFile() }
                     .padding(16.dp)
             ) {
                 Text("视频编辑器", style = T15.copy(fontWeight = FontWeight.SemiBold))
                 Spacer(Modifier.height(4.dp))
-                Text("无损裁剪 · 画面 · 帧率 · 更多", style = T11)
+                Text("无损裁剪 · 画面 · 帧率", style = T11, maxLines = 1)
             }
         }
 

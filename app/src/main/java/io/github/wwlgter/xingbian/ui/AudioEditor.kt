@@ -178,6 +178,7 @@ fun AudioEditor(
 
     fun doPreview() {
         if (playState == 2) { Preview.stop(); playState = 0; return }
+        if (state.segments.isEmpty()) { err = "没有保留任何片段"; return }
         val spec = buildSpec() ?: return
         playState = 1; err = ""
         Thread {
@@ -191,6 +192,7 @@ fun AudioEditor(
     }
 
     fun doExport() {
+        if (state.segments.isEmpty()) { err = "没有保留任何片段"; return }
         val spec = buildSpec() ?: return
         val prefs = Prefs(ctx)
         val dir = prefs.resolvedOutDir(ctx)

@@ -146,7 +146,11 @@ private fun Root() {
                     1 -> EditorHub(
                         picked = picked,
                         onPickFile = { showPicker = true },
-                        onEdit = { editing = it }
+                        onEdit = { item ->
+                            if (item.kind() == Item.Kind.IMAGE)
+                                Toast.makeText(ctx, "图片编辑器还没做，先支持音频和视频", Toast.LENGTH_SHORT).show()
+                            else editing = item
+                        }
                     )
                     2 -> TasksScreen(
                         tasks = tasks,

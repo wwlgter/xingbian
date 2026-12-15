@@ -121,7 +121,9 @@ fun VideoEditor(
         val dir = prefs.resolvedOutDir(ctx)
         if (!dir.exists()) dir.mkdirs()
         val base = displayName.substringBeforeLast('.').ifEmpty { "video" } + "-裁剪"
-        val out = Fs.unique(dir, base + ".mp4", false)
+        val inExt = File(path).extension.lowercase()
+        val outExt = if (lossless && inExt in setOf("mkv", "webm", "mov", "ts", "m4v")) ".$inExt" else ".mp4"
+        val out = Fs.unique(dir, base + outExt, false)
         spec.output = out.absolutePath
         val src = File(path)
         val item = if (src.isFile) Item.ofFile(src) else Item.ofUri(android.net.Uri.parse(path), displayName, 0, 0)
@@ -202,7 +204,9 @@ fun VideoEditor(
                     Text("终点", style = T13, modifier = Modifier.width(36.dp))
                     Slider(
                         value = trimEnd.toFloat().coerceIn(trimStart.toFloat() + 0.05f, duration.toFloat()),
-                        onValueChange = { v -> trimEnd = v.toDouble().coerceAtMost(duration) },
+                        onValueChange = { v ->
+                            trimEnd = v.toDouble().coerceAtMost(duration).coerceAtLeast(trimStart + 0.05)
+                        },
                         valueRange = 0f..duration.toFloat(),
                         modifier = Modifier.weight(1f), colors = SliderDefaults.colors(thumbColor = Cyan, activeTrackColor = Violet, inactiveTrackColor = Line)
                     )

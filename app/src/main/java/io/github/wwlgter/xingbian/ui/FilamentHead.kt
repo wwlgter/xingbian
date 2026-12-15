@@ -2,7 +2,6 @@ package io.github.wwlgter.xingbian.ui
 
 import android.content.Context
 import android.graphics.Color as AndroidColor
-import android.opengl.GLSurfaceView
 import android.view.Choreographer
 import android.view.TextureView
 import androidx.compose.runtime.Composable

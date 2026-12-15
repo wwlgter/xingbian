@@ -119,6 +119,8 @@ fun SettingsScreen(
             InfoRow("图标", "Lucide · ISC")
             Divider()
             InfoRow("3D 声音数据", "SADIE II · Apache-2.0")
+            Divider()
+            InfoRow("3D 头模", "Lee Perry-Smith · CC BY 3.0")
         }
         Spacer(Modifier.height(28.dp))
     }

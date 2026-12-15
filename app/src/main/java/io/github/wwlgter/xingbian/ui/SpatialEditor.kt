@@ -30,6 +30,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wwlgter.xingbian.core.Hrtf
 import io.github.wwlgter.xingbian.engine.SpatialSpec
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private val TAP_COLORS = listOf(Violet, Cyan, Ok, Color(0xFFFFC46B), Color(0xFFFF8FB1), Color(0xFF7EC8FF))
 

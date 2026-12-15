@@ -57,7 +57,11 @@ public class EngineTest {
         spatialFeatures();
 
         System.out.println();
-        System.out.println("=== 6. 纯参数与 API（不跑 ffmpeg）===");
+        System.out.println("=== 6. 音频片段拼接（真实 ffmpeg）===");
+        segmentFeatures();
+
+        System.out.println();
+        System.out.println("=== 7. 纯参数与 API（不跑 ffmpeg）===");
         pureArgs();
 
         System.out.println();
@@ -1635,6 +1639,69 @@ public class EngineTest {
                 throw new AssertionError("应该报错");
             } catch (IllegalArgumentException e) {
                 check(e.getMessage().contains("立体声"), "错误消息应提到立体声：" + e.getMessage());
+            }
+        }});
+    }
+
+    static void segmentFeatures() throws Exception {
+        t("片段拼接：保留 0-1s + 2-3s → 输出约 2 秒", new Body() { public void run() throws Exception {
+            String out = o("seg.wav");
+            Spec s = Spec.audio(m("stereo48_av.mp4"), out);
+            s.audioCodec = "pcm_s16le";
+            s.segments = Arrays.asList(new Segment(0, 1), new Segment(2, 3));
+            ffmpeg(s, out);
+            decodeClean(out);
+            MediaInfo info = probe(out);
+            check(Math.abs(info.duration - 2.0) < 0.12, "时长应约 2 秒，实际 " + info.duration);
+        }});
+
+        t("片段拼接：可以重复同一段（复制粘贴）", new Body() { public void run() throws Exception {
+            String out = o("seg_dup.wav");
+            Spec s = Spec.audio(m("mono441_av.mp4"), out);
+            s.audioCodec = "pcm_s16le";
+            s.segments = Arrays.asList(new Segment(1, 2), new Segment(1, 2));
+            ffmpeg(s, out);
+            decodeClean(out);
+            MediaInfo info = probe(out);
+            check(Math.abs(info.duration - 2.0) < 0.12, "2 段各 1 秒应约 2 秒，实际 " + info.duration);
+        }});
+
+        t("片段拼接 + 空间声场 同时用", new Body() { public void run() throws Exception {
+            String out = o("seg_sp.wav");
+            Spec s = spatialSpec(m("mono441_av.mp4"), out);
+            s.segments = Arrays.asList(new Segment(0.2, 1.2), new Segment(2.0, 3.0));
+            SpatialSpec sp = new SpatialSpec();
+            sp.binaural = true;
+            sp.taps.add(new SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 90, 0, 0));
+            s.spatial = sp;
+            ffmpeg(s, out);
+            decodeClean(out);
+            MediaInfo info = probe(out);
+            check(Math.abs(info.duration - 2.0) < 0.15, "应约 2 秒，实际 " + info.duration);
+            check(peakDb(out) <= 0.0, "不应削波");
+        }});
+
+        t("片段拼接：copy 模式被拒", new Body() { public void run() throws Exception {
+            Spec s = Spec.audio(m("stereo48_av.mp4"), o("seg_copy.wav"));
+            s.audioCodec = "copy";
+            s.segments = Arrays.asList(new Segment(0, 1));
+            try {
+                FfmpegArgs.build(s);
+                throw new AssertionError("应该报错");
+            } catch (IllegalArgumentException e) {
+                check(e.getMessage().contains("copy"), "错误消息应提到 copy：" + e.getMessage());
+            }
+        }});
+
+        t("片段拼接：不合法时间被拒", new Body() { public void run() throws Exception {
+            Spec s = Spec.audio(m("stereo48_av.mp4"), o("seg_bad.wav"));
+            s.audioCodec = "pcm_s16le";
+            s.segments = Arrays.asList(new Segment(2, 1));
+            try {
+                FfmpegArgs.build(s);
+                throw new AssertionError("应该报错");
+            } catch (IllegalArgumentException e) {
+                check(e.getMessage().contains("片段"), "错误消息应提到片段：" + e.getMessage());
             }
         }});
     }

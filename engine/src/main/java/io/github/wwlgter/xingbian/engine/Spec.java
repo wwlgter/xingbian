@@ -52,6 +52,9 @@ public final class Spec {
     public SpatialSpec spatial;   // null = 不用
     public String hrtfDir;        // HRIR 资源目录（含 manifest.txt），binaural 时必须有
 
+    // 剪辑：保留这些源片段并按顺序拼接（null/空 = 整条）
+    public java.util.List<Segment> segments;
+
     /**
      * 可选的输入信息（附加字段，不影响上面任何一个签名）。
      * UI 用 ffprobe 拿到后塞进来，build() 才能算准淡出起点、loudnorm 的输出采样率；
@@ -119,6 +122,9 @@ public final class Spec {
         s.info = info;
         s.spatial = spatial == null ? null : spatial.copy();
         s.hrtfDir = hrtfDir;
+        if (segments != null) {
+            s.segments = new java.util.ArrayList<Segment>(segments);
+        }
         // 再按模式清掉无关字段
         s.resetFields();
         return s;
@@ -140,7 +146,7 @@ public final class Spec {
                 // faststart 留着：aac → .m4a 就是要它
                 break;
             case VIDEO:
-                spatial = null; hrtfDir = null;
+                spatial = null; hrtfDir = null; segments = null;
                 imageCodec = null; quality = 85; maxSide = 0;
                 // 音频仍可用（视频里按 audioCodec 处理），但裁剪/淡入淡出这类只属于纯音频
                 trimStart = 0; trimEnd = 0;
@@ -148,7 +154,7 @@ public final class Spec {
                 tempo = 1.0;
                 break;
             case IMAGE:
-                spatial = null; hrtfDir = null;
+                spatial = null; hrtfDir = null; segments = null;
                 audioCodec = null; bitrateKbps = 0; vbrQuality = -1; sampleRate = 0; channels = 0;
                 loudnorm = false; denoise = false; denoiseStrength = 30;
                 bassDb = 0; trebleDb = 0; surround = 0;
@@ -158,7 +164,7 @@ public final class Spec {
                 faststart = false;
                 break;
             case REMUX:
-                spatial = null; hrtfDir = null;
+                spatial = null; hrtfDir = null; segments = null;
                 audioCodec = null; bitrateKbps = 0; vbrQuality = -1; sampleRate = 0; channels = 0;
                 loudnorm = false; denoise = false; denoiseStrength = 30;
                 bassDb = 0; trebleDb = 0; surround = 0;

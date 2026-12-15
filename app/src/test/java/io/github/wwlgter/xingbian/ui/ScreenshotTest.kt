@@ -100,6 +100,21 @@ class ScreenshotTest {
     }
 
     @Test
+    fun `编辑入口`() {
+        paparazzi.snapshot {
+            XingTheme {
+                EditorHub(
+                    picked = listOf(
+                        fake("午夜耳语-第03集.mp4", 420, 1920.0),
+                        fake("雨声录制-立体声.wav", 88, 300.0)
+                    ),
+                    onPickFile = {}, onEdit = {}
+                )
+            }
+        }
+    }
+
+    @Test
     fun `空间声场编辑器`() {
         paparazzi.snapshot {
             XingTheme {

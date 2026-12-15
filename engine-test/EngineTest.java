@@ -53,7 +53,11 @@ public class EngineTest {
         errorPaths();
 
         System.out.println();
-        System.out.println("=== 5. 纯参数与 API（不跑 ffmpeg）===");
+        System.out.println("=== 5. 空间声场 / HRTF 3D（真实 ffmpeg）===");
+        spatialFeatures();
+
+        System.out.println();
+        System.out.println("=== 6. 纯参数与 API（不跑 ffmpeg）===");
         pureArgs();
 
         System.out.println();
@@ -1451,6 +1455,190 @@ public class EngineTest {
     // ---------------------------------------------------------------
     // 5. 纯参数与 API
     // ---------------------------------------------------------------
+
+    // ---------------------------------------------------------------
+    // 空间声场 / HRTF
+    // ---------------------------------------------------------------
+    static String hrtfDir() { return MEDIA + "/../../app/src/main/assets/hrtf"; }
+
+    /** 左右声道的 RMS（线性）。 */
+    static double[] channelRms(String path) throws Exception {
+        ProcessBuilder pb = new ProcessBuilder("ffmpeg", "-v", "error", "-i", path,
+                "-f", "s16le", "-ac", "2", "-ar", "48000", "-");
+        pb.redirectErrorStream(true);
+        Process p = pb.start();
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        byte[] buf = new byte[65536];
+        int n;
+        while ((n = p.getInputStream().read(buf)) > 0) bo.write(buf, 0, n);
+        p.waitFor();
+        byte[] raw = bo.toByteArray();
+        int frames = raw.length / 4;
+        double sl = 0, sr = 0;
+        for (int i = 0; i < frames; i++) {
+            int l = (raw[i * 4] & 0xff) | (raw[i * 4 + 1] << 8);
+            int r = (raw[i * 4 + 2] & 0xff) | (raw[i * 4 + 3] << 8);
+            sl += (double) l * l;
+            sr += (double) r * r;
+        }
+        if (frames == 0) return new double[]{0, 0};
+        return new double[]{Math.sqrt(sl / frames), Math.sqrt(sr / frames)};
+    }
+
+    static Spec spatialSpec(String in, String out) {
+        Spec s = Spec.audio(in, out);
+        s.audioCodec = "pcm_s16le";
+        s.hrtfDir = hrtfDir();
+        return s;
+    }
+
+    static void spatialFeatures() throws Exception {
+        t("HRTF 银行：168 个方向，方位角/仰角换算正确", new Body() { public void run() throws Exception {
+            List<HrtfBank.Entry> bank = HrtfBank.load(hrtfDir());
+            check(bank.size() == 168, "应读到 168 个 HRIR，实际 " + bank.size());
+            HrtfBank.Entry right = HrtfBank.nearest(bank, 90, 0);
+            check(right != null && Math.abs(right.sadieAz - 270.0) < 1.0,
+                    "UI 方位 90°（右）应映射到 SADIE 270°，实际 " + (right == null ? -1 : right.sadieAz));
+            HrtfBank.Entry left = HrtfBank.nearest(bank, 270, 0);
+            check(left != null && Math.abs(left.sadieAz - 90.0) < 1.0,
+                    "UI 方位 270°（左）应映射到 SADIE 90°，实际 " + (left == null ? -1 : left.sadieAz));
+            HrtfBank.Entry up = HrtfBank.nearest(bank, 0, 60);
+            check(up != null && Math.abs(up.elevation - 60.0) < 1.0,
+                    "仰角 60 应选 elev=60，实际 " + (up == null ? -1 : up.elevation));
+            HrtfBank.Entry front = HrtfBank.nearest(bank, 0, 0);
+            check(front != null && Math.abs(front.sadieAz) < 1.0 || Math.abs(front.sadieAz - 360.0) < 1.0,
+                    "正前应选 0°，实际 " + (front == null ? -1 : front.sadieAz));
+        }});
+
+        t("空间声场：右耳声源（方位 90°）→ 右声道明显更响", new Body() { public void run() throws Exception {
+            String out = o("sp_right.wav");
+            Spec s = spatialSpec(m("mono441_av.mp4"), out);
+            SpatialSpec sp = new SpatialSpec();
+            sp.binaural = true;
+            sp.taps.add(new SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 90, 0, 0));
+            s.spatial = sp;
+            ffmpeg(s, out);
+            decodeClean(out);
+            double[] rms = channelRms(out);
+            check(rms[1] > rms[0] * 1.4, "右侧声源应右声道更响：L=" + rms[0] + " R=" + rms[1]);
+        }});
+
+        t("空间声场：左耳声源（方位 270°）→ 左声道明显更响", new Body() { public void run() throws Exception {
+            String out = o("sp_left.wav");
+            Spec s = spatialSpec(m("mono441_av.mp4"), out);
+            SpatialSpec sp = new SpatialSpec();
+            sp.binaural = true;
+            sp.taps.add(new SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 270, 0, 0));
+            s.spatial = sp;
+            ffmpeg(s, out);
+            decodeClean(out);
+            double[] rms = channelRms(out);
+            check(rms[0] > rms[1] * 1.4, "左侧声源应左声道更响：L=" + rms[0] + " R=" + rms[1]);
+        }});
+
+        t("空间声场：4 条声轨 + 延迟 + 旋转 → 立体声、不爆音、可解码", new Body() { public void run() throws Exception {
+            String out = o("sp_4tap.wav");
+            Spec s = spatialSpec(m("mono441_av.mp4"), out);
+            SpatialSpec sp = new SpatialSpec();
+            sp.binaural = true;
+            sp.taps.add(new SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 0, 0, 0));
+            sp.taps.add(new SpatialSpec.Tap(SpatialSpec.Channel.LEFT, 60, 90, 0, -3));
+            sp.taps.add(new SpatialSpec.Tap(SpatialSpec.Channel.RIGHT, 120, 270, 0, -3));
+            sp.taps.add(new SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 180, 180, 30, -6));
+            sp.rotationDegPerSec = 90;
+            s.spatial = sp;
+            ffmpeg(s, out);
+            decodeClean(out);
+            MediaInfo info = probe(out);
+            check(info.channels == 2, "输出应为双声道，实际 " + info.channels);
+            double peak = peakDb(out);
+            check(peak <= 0.0, "不应削波，峰值 " + peak + " dB");
+            check(stereoCorr(out) < 0.9, "空间声场应产生左右差异，相关系数 " + stereoCorr(out));
+        }});
+
+        t("空间声场：关掉一条轨后它真的不参与混音", new Body() { public void run() throws Exception {
+            String out = o("sp_disabled.wav");
+            Spec s = spatialSpec(m("mono441_av.mp4"), out);
+            SpatialSpec sp = new SpatialSpec();
+            sp.binaural = true;
+            sp.taps.add(new SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 0, 0, 0));
+            SpatialSpec.Tap off = new SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 90, 0, 0);
+            off.enabled = false;
+            sp.taps.add(off);
+            s.spatial = sp;
+            String[] args = FfmpegArgs.build(s);
+            int irCount = 0;
+            for (String x : args) if (x.endsWith(".wav") && x.contains("hrtf")) irCount++;
+            check(irCount == 1, "只有 1 条启用的声轨 → 应只挂 1 个 HRIR，实际 " + irCount);
+            ffmpeg(s, out);
+            decodeClean(out);
+        }});
+
+        t("空间声场：输入不是 48k 也不会因采样率错位而静音", new Body() { public void run() throws Exception {
+            String out = o("sp_441.wav");
+            Spec s = spatialSpec(m("stereo48_av.mp4"), out);
+            s.info = probe(m("stereo48_av.mp4"));
+            SpatialSpec sp = new SpatialSpec();
+            sp.binaural = true;
+            sp.taps.add(new SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 0, 0, 0));
+            s.spatial = sp;
+            ffmpeg(s, out);
+            decodeClean(out);
+            check(peakDb(out) > -30.0, "输出不应静音，峰值 " + peakDb(out) + " dB");
+        }});
+
+        t("空间声场：非双耳模式（等功率声像）也能跑", new Body() { public void run() throws Exception {
+            String out = o("sp_pan.wav");
+            Spec s = spatialSpec(m("mono441_av.mp4"), out);
+            SpatialSpec sp = new SpatialSpec();
+            sp.binaural = false;
+            sp.taps.add(new SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 90, 0, 0));
+            sp.taps.add(new SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 270, 0, 0));
+            s.spatial = sp;
+            ffmpeg(s, out);
+            decodeClean(out);
+        }});
+
+        t("空间声场：binaural 缺 hrtfDir → 报错", new Body() { public void run() throws Exception {
+            Spec s = Spec.audio(m("mono441_av.mp4"), o("sp_nohrtf.wav"));
+            s.audioCodec = "pcm_s16le";
+            s.spatial = new SpatialSpec();
+            s.spatial.taps.add(new SpatialSpec.Tap());
+            try {
+                FfmpegArgs.build(s);
+                throw new AssertionError("应该报错");
+            } catch (IllegalArgumentException e) {
+                check(e.getMessage().contains("hrtfDir"), "错误消息应提到 hrtfDir：" + e.getMessage());
+            }
+        }});
+
+        t("空间声场：audioCodec=copy → 报错", new Body() { public void run() throws Exception {
+            Spec s = spatialSpec(m("mono441_av.mp4"), o("sp_copy.wav"));
+            s.audioCodec = "copy";
+            s.spatial = new SpatialSpec();
+            s.spatial.taps.add(new SpatialSpec.Tap());
+            try {
+                FfmpegArgs.build(s);
+                throw new AssertionError("应该报错");
+            } catch (IllegalArgumentException e) {
+                check(e.getMessage().contains("copy"), "错误消息应提到 copy：" + e.getMessage());
+            }
+        }});
+
+        t("空间声场：channels=1 → 报错（双耳不能混成单声道）", new Body() { public void run() throws Exception {
+            Spec s = spatialSpec(m("mono441_av.mp4"), o("sp_mono.wav"));
+            s.channels = 1;
+            s.spatial = new SpatialSpec();
+            s.spatial.taps.add(new SpatialSpec.Tap());
+            try {
+                FfmpegArgs.build(s);
+                throw new AssertionError("应该报错");
+            } catch (IllegalArgumentException e) {
+                check(e.getMessage().contains("立体声"), "错误消息应提到立体声：" + e.getMessage());
+            }
+        }});
+    }
+
     static void pureArgs() throws Exception {
         t("describe() 是一行以 ffmpeg 开头的命令", new Body() { public void run() {
             Spec s = Spec.audio(m("stereo48_av.mp4"), o("d.mp3"));

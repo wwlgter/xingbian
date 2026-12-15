@@ -74,22 +74,31 @@ public final class FfmpegArgs {
     // ------------------------------------------------------------------
     private static void buildAudio(Spec s, List<String> a) {
         a.add("-vn");
-        // 末尾的 ? 让「没有音轨」时 ffmpeg 直接报 Output file does not contain any stream，
-        // 而不是悄悄产出空文件。
-        a.add("-map");
-        a.add("0:a:0?");
-
         String codec = s.audioCodec;
+
+        // 空间声场：用 filter_complex 走多轨；普通模式仍然是简单的 -af。
+        boolean spatial = s.spatial != null && s.spatial.hasEnabledTaps() && !"copy".equals(codec);
+        if (spatial) {
+            buildSpatial(s, a);
+        } else {
+            // 末尾的 ? 让「没有音轨」时 ffmpeg 直接报 Output file does not contain any stream，
+            // 而不是悄悄产出空文件。
+            a.add("-map");
+            a.add("0:a:0?");
+        }
+
         if ("copy".equals(codec)) {
             a.add("-c:a");
             a.add("copy");
             return;
         }
 
-        List<String> filters = audioFilterChain(s);
-        if (!filters.isEmpty()) {
-            a.add("-af");
-            a.add(join(filters, ","));
+        if (!spatial) {
+            List<String> filters = audioFilterChain(s);
+            if (!filters.isEmpty()) {
+                a.add("-af");
+                a.add(join(filters, ","));
+            }
         }
 
         a.add("-c:a");
@@ -124,6 +133,104 @@ public final class FfmpegArgs {
      * 滤镜链，顺序固定：降噪 → 响度 → 低音/高音 → 环绕 → 增益 → 变速 → 淡入淡出。
      * 没有的环节不进链。
      */
+    // ------------------------------------------------------------------
+    // 空间声场（HRTF 双耳 3D / 多轨）
+    // ------------------------------------------------------------------
+
+    /**
+     * 把多条声轨各自延迟、各自摆到一个方向，再用 HRIR 做卷积合成双耳立体声。
+     * <p>声像方向：方位角 0=正前，90=正右（顺时针），180=正后，270=正左；仰角 +上 -下。
+     * <p>HRIR 来自 HRTF 数据目录里的 manifest.txt（见 {@link HrtfBank}）。
+     */
+    private static void buildSpatial(Spec s, List<String> a) {
+        SpatialSpec sp = s.spatial;
+        List<SpatialSpec.Tap> taps = sp.enabledTaps();
+
+        List<HrtfBank.Entry> bank = sp.binaural ? HrtfBank.load(s.hrtfDir) : null;
+        if (sp.binaural && (s.hrtfDir == null || bank == null || bank.isEmpty())) {
+            throw new IllegalArgumentException("空间声场要 3D 双耳渲染，但找不到 HRTF 数据："
+                    + (s.hrtfDir == null ? "(未指定 hrtfDir)" : s.hrtfDir + "/manifest.txt"));
+        }
+
+        int rate = effectiveRate(s);
+        int n = taps.size();
+        StringBuilder fc = new StringBuilder();
+
+        // 前置滤镜链（去掉旧的 surround，空间声场自己负责声像）
+        Spec pre = s.copy();
+        pre.surround = 0;
+        List<String> chain = audioFilterChain(pre);
+        chain.add("aformat=channel_layouts=stereo");
+        // 先把主音频和 HRIR 统一到同一采样率，否则卷积会用到错位的采样率
+        chain.add(0, "aresample=" + rate);
+        fc.append("[0:a]").append(join(chain, ",")).append("[sp_src];");
+
+        fc.append("[sp_src]asplit=").append(n);
+        for (int i = 0; i < n; i++) fc.append("[sp_t").append(i).append("]");
+        fc.append(";");
+
+        int irInput = 1; // 输入 0 是主音频，HRIR 从 1 开始
+        for (int i = 0; i < n; i++) {
+            SpatialSpec.Tap t = taps.get(i);
+            String chExpr;
+            if (t.channel == SpatialSpec.Channel.LEFT) chExpr = "c0";
+            else if (t.channel == SpatialSpec.Channel.RIGHT) chExpr = "c1";
+            else chExpr = "0.5*c0+0.5*c1";
+
+            // 取声道 → 延迟 → 音量
+            StringBuilder tap = new StringBuilder();
+            tap.append("pan=mono|c0=").append(chExpr);
+            if (t.delayMs > 0) tap.append(",adelay=").append(t.delayMs).append(":all=1");
+            if (t.gainDb != 0) tap.append(",volume=").append(num(t.gainDb, 2)).append("dB");
+
+            if (sp.binaural) {
+                HrtfBank.Entry e = HrtfBank.nearest(bank, t.azimuth, t.elevation);
+                a.add("-i");
+                a.add(e.path);
+                // 单声道复制成双声道，再用 2 声道 HRIR 卷积 → 左右耳各一路
+                fc.append("[sp_t").append(i).append("]").append(tap)
+                  .append(",pan=stereo|c0=c0|c1=c0[sp_d").append(i).append("];");
+                fc.append("[").append(irInput).append(":a]aresample=").append(rate)
+                  .append("[sp_ir").append(i).append("];");
+                fc.append("[sp_d").append(i).append("][sp_ir").append(i).append("]afir=gtype=none[sp_o").append(i).append("];");
+                irInput++;
+            } else {
+                // 普通等功率声像：只按左右分配音量
+                double x = Math.sin(Math.toRadians(t.azimuth)); // -1 左 .. +1 右
+                double gl = Math.sqrt(Math.max(0, (1 - x) / 2));
+                double gr = Math.sqrt(Math.max(0, (1 + x) / 2));
+                fc.append("[sp_t").append(i).append("]").append(tap)
+                  .append(",pan=stereo|c0=").append(num(gl, 4)).append("*c0|c1=").append(num(gr, 4)).append("*c0[sp_o")
+                  .append(i).append("];");
+            }
+        }
+
+        // 混在一起
+        for (int i = 0; i < n; i++) fc.append("[sp_o").append(i).append("]");
+        if (n == 1) {
+            fc.append("anull[sp_mix];");
+        } else {
+            fc.append("amix=inputs=").append(n).append(":normalize=0[sp_mix];");
+        }
+
+        String cur = "sp_mix";
+        if (sp.rotationDegPerSec != 0) {
+            double hz = sp.rotationDegPerSec / 360.0; // 每秒转几圈
+            String f = num(hz, 6);
+            String expr = "val(0)*cos(2*PI*" + f + "*t)-val(1)*sin(2*PI*" + f + "*t)|"
+                    + "val(0)*sin(2*PI*" + f + "*t)+val(1)*cos(2*PI*" + f + "*t)";
+            fc.append("[sp_mix]aeval='").append(expr).append("'[sp_rot];");
+            cur = "sp_rot";
+        }
+
+        fc.append("[").append(cur).append("]alimiter=limit=0.95[spout];");
+
+        a.add("-filter_complex");
+        a.add(fc.toString());
+        a.add("-map");
+        a.add("[spout]");
+    }
+
     /** 环绕补偿增益：抵掉加宽造成的单声道抵消（实测 -10.3 dB 那一档）。 */
     private static final String[] SURROUND_COMP = {"0", "5", "6", "3"};
     /** 环绕早期反射：外放唯一能听出空间感的依据。 */
@@ -525,6 +632,9 @@ public final class FfmpegArgs {
                 throw new IllegalArgumentException(s.mode + " 模式不能配裁剪");
             }
         }
+        if (s.mode != Spec.Mode.AUDIO && s.spatial != null) {
+            throw new IllegalArgumentException(s.mode + " 模式不能配空间声场");
+        }
         if (s.mode != Spec.Mode.VIDEO) {
             if (s.videoCodec != null) {
                 throw new IllegalArgumentException(s.mode + " 模式不能配视频编码器 videoCodec=" + s.videoCodec);
@@ -598,6 +708,23 @@ public final class FfmpegArgs {
         validateBitrate(s);
         if ("copy".equals(s.audioCodec)) {
             requireNoAudioFilter(s, "copy");
+        }
+        if (s.spatial != null) {
+            if (!s.spatial.hasEnabledTaps()) {
+                throw new IllegalArgumentException("空间声场里没有启用的声轨");
+            }
+            if (s.spatial.taps.size() > 24) {
+                throw new IllegalArgumentException("声轨最多 24 条，现在有 " + s.spatial.taps.size());
+            }
+            if ("copy".equals(s.audioCodec)) {
+                throw new IllegalArgumentException("空间声场需要重新编码，不能 audioCodec=copy");
+            }
+            if (s.channels == 1) {
+                throw new IllegalArgumentException("空间声场输出必须是立体声，不能改成单声道");
+            }
+            if (s.spatial.binaural && isEmpty(s.hrtfDir)) {
+                throw new IllegalArgumentException("双耳 3D 需要 hrtfDir（HRIR 资源目录）");
+            }
         }
         if (s.loudnorm) {
             if (s.targetLufs > -5 || s.targetLufs < -70) {

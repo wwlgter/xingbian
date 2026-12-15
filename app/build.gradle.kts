@@ -73,6 +73,10 @@ android {
 
 dependencies {
     implementation(project(":engine"))
+    // 真 3D 渲染：Filament（Apache-2.0） + glTF 加载器 + ModelViewer 工具
+    implementation("com.google.android.filament:filament-android:1.56.0")
+    implementation("com.google.android.filament:gltfio-android:1.56.0")
+    implementation("com.google.android.filament:filament-utils-android:1.56.0")
 
     val composeBom = platform("androidx.compose:compose-bom:2024.09.03")
     implementation(composeBom)

@@ -24,8 +24,8 @@ android {
         // compileSdk 保持 35 不变，只是声明「我按 Android 10 的存储模型运行」。
         targetSdk = 29
         // 打包时用 compileSdk 35 的 API，但运行时按 29 的行为走，这是允许的。
-        versionCode = 6
-        versionName = "0.6.0"
+        versionCode = 7
+        versionName = "0.6.1"
         // ABI 由下面的 splits 决定（Gradle 不允许 abiFilters 和 splits 同时存在）。
         // ffmpeg-kit 8.1.9 只提供 arm64-v8a 和 x86_64 两种原生库——我解开 AAR 确认过，
         // 里面只有 jni/arm64-v8a 和 jni/x86_64。armeabi-v7a 没有对应的 so，

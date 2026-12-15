@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import io.github.wwlgter.xingbian.R
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,9 +56,12 @@ fun FileThumb(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
-                Text(
-                    "▶", style = TextStyle13.copy(fontSize = (size.value / 4).sp, color = Color.White.copy(alpha = 0.85f))
-                )
+                Box(
+                    Modifier.fillMaxSize().background(Color(0x55000000)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AppIcon(R.drawable.ic_play, null, tint = Color.White.copy(alpha = 0.9f), size = (size.value / 3).dp)
+                }
             }
             e in IMAGE_EXT -> AsyncImage(
                 model = ImageRequest.Builder(ctx).data(File(path)).crossfade(true).build(),
@@ -74,19 +78,14 @@ fun FileThumb(
                     Box(
                         Modifier.weight(1f).fillMaxHeight(h)
                             .clip(RoundedCornerShape(1.dp))
-                            .background(Brush.verticalGradient(listOf(Violet, Cyan)))
+                            .background(Accent.copy(alpha = 0.75f))
                     )
                 }
             }
-            else -> Text(
-                "?", style = TextStyle13.copy(fontSize = (size.value / 3).sp, color = TextLow)
-            )
+            else -> AppIcon(R.drawable.ic_file_type, null, tint = TextLow, size = (size.value / 2.5f).dp)
         }
     }
 }
-
-/** 只是给 Text 默认样式起个别名，避免和别的 T13 冲突。 */
-private val TextStyle13 = T13
 
 /** 圆形的小类型徽章：音频/视频/图片三种色。 */
 @Composable

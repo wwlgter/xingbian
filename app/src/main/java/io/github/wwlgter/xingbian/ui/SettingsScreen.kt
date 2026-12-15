@@ -1,5 +1,6 @@
 package io.github.wwlgter.xingbian.ui
 
+import io.github.wwlgter.xingbian.R
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,14 +15,19 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.wwlgter.xingbian.core.Prefs
 
 @Composable
-fun SettingsScreen(onPickDir: () -> Unit) {
+fun SettingsScreen(
+    themeMode: Int,
+    onThemeMode: (Int) -> Unit,
+    onPickDir: () -> Unit,
+    onOpenLayout: () -> Unit
+) {
     val ctx = LocalContext.current
     val prefs = remember { Prefs(ctx) }
     var outDir by remember { mutableStateOf(prefs.outDir()) }
@@ -32,10 +38,39 @@ fun SettingsScreen(onPickDir: () -> Unit) {
     var stripMeta by remember { mutableStateOf(prefs.stripMeta()) }
 
     Column(Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState())) {
-        Text("设置", style = T28, modifier = Modifier.padding(20.dp, 18.dp, 20.dp, 10.dp))
+        Text("设置", style = T28, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 8.dp))
+
+        Section("外观")
+        SurfaceCard(Modifier.padding(horizontal = 16.dp)) {
+            Column(Modifier.padding(14.dp)) {
+                Text("主题", style = T15.copy(fontWeight = FontWeight.SemiBold))
+                Spacer(Modifier.height(3.dp))
+                Text("默认跟随系统。浅色是暖白，深色是石墨黑。", style = T11)
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ThemeChoice("跟随系统", R.drawable.ic_monitor, themeMode == 0, Modifier.weight(1f)) { onThemeMode(0) }
+                    ThemeChoice("暖白", R.drawable.ic_sun, themeMode == 1, Modifier.weight(1f)) { onThemeMode(1) }
+                    ThemeChoice("石墨黑", R.drawable.ic_moon, themeMode == 2, Modifier.weight(1f)) { onThemeMode(2) }
+                }
+            }
+        }
+
+        Section("主界面")
+        SurfaceCard(Modifier.padding(horizontal = 16.dp), onClick = onOpenLayout) {
+            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconTile(R.drawable.ic_layout_grid, 38)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("主界面布局", style = T15)
+                    Spacer(Modifier.height(2.dp))
+                    Text("模块顺序、显示开关、工具入口、预设显示", style = T11, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                AppIcon(R.drawable.ic_chevron_right, null, tint = TextLow, size = 18.dp)
+            }
+        }
 
         Section("输出")
-        Card {
+        SurfaceCard(Modifier.padding(horizontal = 16.dp)) {
             Row(
                 Modifier.fillMaxWidth().clickable { onPickDir() }.padding(16.dp, 14.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -45,7 +80,7 @@ fun SettingsScreen(onPickDir: () -> Unit) {
                     Spacer(Modifier.height(2.dp))
                     Text(outDir, style = T11, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Text("选文件夹 ›", style = T13, color = Violet)
+                AppIcon(R.drawable.ic_chevron_right, null, tint = TextLow, size = 18.dp)
             }
             Divider()
             SwitchRow("同名直接覆盖", overwrite) {
@@ -54,7 +89,7 @@ fun SettingsScreen(onPickDir: () -> Unit) {
         }
 
         Section("转换时")
-        Card {
+        SurfaceCard(Modifier.padding(horizontal = 16.dp)) {
             SwitchRow("屏幕常亮", keepAwake) {
                 keepAwake = it; prefs.put(Prefs.K_KEEP_AWAKE, it)
             }
@@ -65,7 +100,7 @@ fun SettingsScreen(onPickDir: () -> Unit) {
         }
 
         Section("选文件")
-        Card {
+        SurfaceCard(Modifier.padding(horizontal = 16.dp)) {
             SwitchRow("显示隐藏文件", showHidden) {
                 showHidden = it; prefs.put(Prefs.K_SHOW_HIDDEN, it)
             }
@@ -76,28 +111,35 @@ fun SettingsScreen(onPickDir: () -> Unit) {
         }
 
         Section("关于")
-        Card {
-            Row(Modifier.fillMaxWidth().padding(16.dp, 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("版本", style = T15, modifier = Modifier.weight(1f))
-                Text(versionName(ctx), style = T13)
-            }
+        SurfaceCard(Modifier.padding(horizontal = 16.dp)) {
+            InfoRow("版本", versionName(ctx))
             Divider()
-            Row(Modifier.fillMaxWidth().padding(16.dp, 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("开源许可", style = T15, modifier = Modifier.weight(1f))
-                Text("GPL-3.0", style = T13)
-            }
+            InfoRow("开源许可", "GPL-3.0")
             Divider()
-            Row(Modifier.fillMaxWidth().padding(16.dp, 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("3D 声音数据", style = T15, modifier = Modifier.weight(1f))
-                Text("SADIE II · Apache-2.0", style = T13)
-            }
+            InfoRow("图标", "Lucide · ISC")
+            Divider()
+            InfoRow("3D 声音数据", "SADIE II · Apache-2.0")
         }
         Spacer(Modifier.height(28.dp))
     }
 
-    // 目录变了要回写
     LaunchedEffect(outDir) {
         if (outDir != prefs.outDir()) prefs.put(Prefs.K_OUT_DIR, outDir)
+    }
+}
+
+@Composable
+private fun ThemeChoice(label: String, icon: Int, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Column(
+        modifier.clip(RoundedCornerShape(12.dp))
+            .background(if (selected) Accent else Surface2)
+            .clickable(onClick = onClick)
+            .padding(vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        AppIcon(icon, null, tint = if (selected) OnAccent else TextMid, size = 18.dp)
+        Spacer(Modifier.height(5.dp))
+        Text(label, style = T11.copy(color = if (selected) OnAccent else TextMid, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal))
     }
 }
 
@@ -107,16 +149,15 @@ private fun versionName(ctx: Context): String = try {
 
 @Composable
 private fun Section(title: String) {
-    Text(title, style = T11, modifier = Modifier.padding(20.dp, 18.dp, 20.dp, 8.dp))
+    Text(title, style = T11, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 8.dp))
 }
 
 @Composable
-private fun Card(content: @Composable ColumnScope.() -> Unit) {
-    Column(
-        Modifier.padding(horizontal = 16.dp).fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp)).background(Surface),
-        content = content
-    )
+private fun InfoRow(title: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(16.dp, 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, style = T15, modifier = Modifier.weight(1f))
+        Text(value, style = T13)
+    }
 }
 
 @Composable
@@ -134,8 +175,9 @@ private fun SwitchRow(title: String, on: Boolean, onChange: (Boolean) -> Unit) {
         Switch(
             checked = on, onCheckedChange = onChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color(0xFF0C0A18), checkedTrackColor = Violet,
-                uncheckedThumbColor = TextLow, uncheckedTrackColor = Surface2
+                checkedThumbColor = OnAccent, checkedTrackColor = Accent,
+                uncheckedThumbColor = TextLow, uncheckedTrackColor = Surface2,
+                uncheckedBorderColor = Line
             )
         )
     }

@@ -1,5 +1,6 @@
 package io.github.wwlgter.xingbian.ui
 
+import io.github.wwlgter.xingbian.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -61,7 +62,7 @@ fun DirPicker(start: File, onDone: (File) -> Unit, onCancel: () -> Unit) {
                 ) {
                     Text("${f.name} /", style = T15, modifier = Modifier.weight(1f),
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("›", style = T13, color = TextLow)
+                    AppIcon(R.drawable.ic_chevron_right, null, tint = TextLow, size = 18.dp)
                 }
             }
         }
@@ -75,9 +76,9 @@ fun DirPicker(start: File, onDone: (File) -> Unit, onCancel: () -> Unit) {
                 Text(dir.name.ifBlank { dir.path }, style = T13, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Box(
-                Modifier.clip(RoundedCornerShape(24.dp)).background(Violet)
+                Modifier.clip(RoundedCornerShape(24.dp)).background(Accent)
                     .clickable { onDone(dir) }.padding(horizontal = 26.dp, vertical = 12.dp)
-            ) { Text("确定", style = T15) }
+            ) { Text("确定", style = T15.copy(color = OnAccent)) }
         }
     }
 }

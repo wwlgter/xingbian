@@ -11,56 +11,88 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import io.github.wwlgter.xingbian.core.Fs
+import io.github.wwlgter.xingbian.core.Hrtf
 import io.github.wwlgter.xingbian.core.Prefs
 import io.github.wwlgter.xingbian.core.Queue
 import io.github.wwlgter.xingbian.core.Task
-import io.github.wwlgter.xingbian.core.Hrtf
 import io.github.wwlgter.xingbian.engine.Presets
 import io.github.wwlgter.xingbian.engine.SpatialSpec
 import io.github.wwlgter.xingbian.model.Item
 import io.github.wwlgter.xingbian.ui.*
 import kotlinx.coroutines.delay
-import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { XingTheme { Root() } }
+        setContent {
+            val ctx = LocalContext.current
+            val prefs = remember { Prefs(ctx) }
+            var themeMode by remember { mutableIntStateOf(prefs.i(Prefs.K_THEME_MODE, 0)) }
+            val dark = when (themeMode) {
+                1 -> false
+                2 -> true
+                else -> isSystemInDarkTheme()
+            }
+            XingTheme(darkTheme = dark) {
+                val colors = LocalXingColors.current
+                SideEffect {
+                    window.statusBarColor = colors.bg.toArgb()
+                    window.navigationBarColor = colors.bg.toArgb()
+                    val controller = WindowCompat.getInsetsController(window, window.decorView)
+                    controller.isAppearanceLightStatusBars = !dark
+                    controller.isAppearanceLightNavigationBars = !dark
+                }
+                Root(
+                    themeMode = themeMode,
+                    onThemeMode = { prefs.put(Prefs.K_THEME_MODE, it); themeMode = it }
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun Root() {
+private fun Root(
+    themeMode: Int,
+    onThemeMode: (Int) -> Unit
+) {
     val ctx = LocalContext.current
+    val view = LocalView.current
+    val prefs = remember { Prefs(ctx) }
+
     var tab by remember { mutableIntStateOf(0) }
     var picked by remember { mutableStateOf<List<Item>>(emptyList()) }
     var preset by remember { mutableStateOf(Presets.byId("asmr-voice") ?: Presets.all().first()) }
     var spatial by remember { mutableStateOf<SpatialSpec?>(null) }
+    var homeLayout by remember { mutableStateOf(HomeLayout.load(prefs)) }
+
     var showPicker by remember { mutableStateOf(false) }
+    var pickerTarget by remember { mutableIntStateOf(0) } // 0 转换 1 编辑 2 3D
     var showPreset by remember { mutableStateOf(false) }
     var showDirPicker by remember { mutableStateOf(false) }
     var showSpatial by remember { mutableStateOf(false) }
+    var showConvert by remember { mutableStateOf(false) }
+    var showLayout by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Item?>(null) }
-    val view = LocalView.current
-    val prefs = remember { Prefs(ctx) }
-    LaunchedEffect(Unit) { Hrtf.preload(ctx) }
     var tasks by remember { mutableStateOf<List<Task>>(emptyList()) }
 
+    LaunchedEffect(Unit) { Hrtf.preload(ctx) }
+
     // ---------------- 存储权限 ----------------
-    // Android 11+：READ_EXTERNAL_STORAGE 只覆盖媒体，要读 /sdcard 下任意文件
-    // （包括别人放的、Download 里的、各种 App 目录）必须拿「所有文件访问权限」。
-    // Android 10 及以下：靠 READ/WRITE_EXTERNAL_STORAGE，加上 manifest 里的
-    // requestLegacyExternalStorage 才能绕过分区存储。
     var storageOk by remember { mutableStateOf(Fs.directAccessOk()) }
 
     val legacyPermLauncher = rememberLauncherForActivityResult(
@@ -69,7 +101,6 @@ private fun Root() {
 
     val notifyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
-    // 从系统设置页回来后重新检查
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
@@ -95,7 +126,7 @@ private fun Root() {
         }
     }
 
-    // 任务轮询：Queue 里的 Task 是原地修改的，靠轮询刷新
+    // 任务轮询
     LaunchedEffect(Unit) {
         while (true) {
             tasks = runCatching { Queue.get(ctx).all().toList() }.getOrDefault(emptyList())
@@ -105,51 +136,72 @@ private fun Root() {
 
     val busy = tasks.any { it.state == Task.State.RUNNING || it.state == Task.State.WAITING }
 
+    fun ensureStorage(): Boolean {
+        if (storageOk) return true
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            runCatching {
+                ctx.startActivity(Intent(
+                    android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    android.net.Uri.parse("package:" + ctx.packageName)
+                ))
+            }
+            Toast.makeText(ctx, "请打开「所有文件访问权限」，否则看不到文件", Toast.LENGTH_LONG).show()
+        } else {
+            legacyPermLauncher.launch(arrayOf(
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ))
+        }
+        return false
+    }
+
+    fun openPicker(target: Int) {
+        if (!ensureStorage()) return
+        pickerTarget = target
+        showPicker = true
+    }
+
+    fun openSpatial() {
+        val audio = picked.firstOrNull { it.kind() == Item.Kind.AUDIO && it.file != null }
+        if (audio == null) {
+            openPicker(2)
+        } else {
+            showSpatial = true
+        }
+    }
+
+    fun updateLayout(next: HomeLayout) {
+        homeLayout = next
+        HomeLayout.save(prefs, next)
+    }
+
     Box(Modifier.fillMaxSize().background(Bg)) {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f)) {
                 when (tab) {
-                    0 -> HomeScreen(
-                        picked = picked, preset = preset, spatial = spatial, busy = busy,
-                        onPick = {
-                            if (storageOk) showPicker = true
-                            else if (android.os.Build.VERSION.SDK_INT >= 30) {
-                                runCatching {
-                                    ctx.startActivity(Intent(
-                                        android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                        android.net.Uri.parse("package:" + ctx.packageName)
-                                    ))
-                                }
-                                Toast.makeText(ctx, "请打开「所有文件访问权限」，否则看不到文件", Toast.LENGTH_LONG).show()
-                            } else {
-                                legacyPermLauncher.launch(arrayOf(
-                                    Manifest.permission.READ_EXTERNAL_STORAGE,
-                                    Manifest.permission.WRITE_EXTERNAL_STORAGE
-                                ))
-                            }
-                        },
-                        onRemove = { picked = picked - it },
-                        onOpenPreset = { showPreset = true },
-                        onOpenSpatial = { showSpatial = true },
-                        onStart = {
-                            val (list, err) = buildTasks(ctx, picked, preset, spatial)
-                            if (err != null) {
-                                Toast.makeText(ctx, err, Toast.LENGTH_LONG).show()
-                            } else {
-                                enqueue(ctx, list)
-                                Haptics.medium(view)
-                                picked = emptyList()
-                                tab = 1
-                            }
-                        }
+                    0 -> HomeDashboard(
+                        picked = picked,
+                        tasks = tasks,
+                        layout = homeLayout,
+                        onPickFile = { openPicker(0) },
+                        onOpenConvert = { showConvert = true },
+                        onOpenAudio = { tab = 1 },
+                        onOpenVideo = { tab = 1 },
+                        onOpenSpatial = { openSpatial() },
+                        onOpenPreset = { p -> preset = p; showConvert = true },
+                        onOpenTasks = { tab = 2 }
                     )
                     1 -> EditorHub(
                         picked = picked,
-                        onPickFile = { showPicker = true },
+                        onPickFile = { openPicker(1) },
                         onEdit = { item ->
-                            if (item.kind() == Item.Kind.IMAGE)
+                            if (item.kind() == Item.Kind.IMAGE) {
                                 Toast.makeText(ctx, "图片编辑器还没做，先支持音频和视频", Toast.LENGTH_SHORT).show()
-                            else editing = item
+                            } else if (item.file == null) {
+                                Toast.makeText(ctx, "编辑器目前只支持本地文件", Toast.LENGTH_SHORT).show()
+                            } else {
+                                editing = item
+                            }
                         }
                     )
                     2 -> TasksScreen(
@@ -157,60 +209,122 @@ private fun Root() {
                         onCancel = { runCatching { Queue.get(ctx).cancel(it) } },
                         onOpen = { t -> runCatching { Fs.openWith(ctx, t.outFile) } }
                     )
-                    else -> SettingsScreen(onPickDir = { showDirPicker = true })
+                    else -> SettingsScreen(
+                        themeMode = themeMode,
+                        onThemeMode = onThemeMode,
+                        onPickDir = { showDirPicker = true },
+                        onOpenLayout = { showLayout = true }
+                    )
                 }
             }
             BottomBar(tab) { if (it != tab) { Haptics.light(view); tab = it } }
         }
 
+        if (showConvert) {
+            Box(Modifier.fillMaxSize().background(Bg)) {
+                ConvertScreen(
+                    picked = picked,
+                    preset = preset,
+                    spatial = spatial,
+                    busy = busy,
+                    onBack = { showConvert = false },
+                    onPick = { openPicker(0) },
+                    onRemove = { picked = picked - it },
+                    onOpenPreset = { showPreset = true },
+                    onOpenSpatial = { showSpatial = true },
+                    onStart = {
+                        val (list, err) = buildTasks(ctx, picked, preset, spatial)
+                        if (err != null) {
+                            Toast.makeText(ctx, err, Toast.LENGTH_LONG).show()
+                        } else {
+                            enqueue(ctx, list)
+                            Haptics.medium(view)
+                            picked = emptyList()
+                            showConvert = false
+                            tab = 2
+                        }
+                    }
+                )
+            }
+        }
+
+        if (showSpatial) {
+            Box(Modifier.fillMaxSize().background(Bg)) {
+                SpatialEditor(
+                    initial = spatial,
+                    previewPath = picked.firstOrNull { it.kind() == Item.Kind.AUDIO && it.file != null }
+                        ?.file?.absolutePath,
+                    onApply = {
+                        spatial = it
+                        Haptics.medium(view)
+                        showSpatial = false
+                        if (picked.any { p -> p.kind() == Item.Kind.AUDIO }) showConvert = true
+                    },
+                    onClose = { showSpatial = false }
+                )
+            }
+        }
+
+        if (showPicker) {
+            Box(Modifier.fillMaxSize().background(Bg)) {
+                FilePicker(
+                    onDone = { list ->
+                        val next = (picked + list).distinctBy { p -> p.path() }
+                        picked = next
+                        showPicker = false
+                        when (pickerTarget) {
+                            0 -> showConvert = true
+                            2 -> {
+                                if (next.any { it.kind() == Item.Kind.AUDIO && it.file != null }) showSpatial = true
+                                else Toast.makeText(ctx, "先选一个音频文件", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    onCancel = { showPicker = false }
+                )
+            }
+        }
+
+        if (showPreset) {
+            Box(Modifier.fillMaxSize().background(Scrim).clickable { showPreset = false })
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                PresetSheet(preset, onPick = { preset = it; showPreset = false }, onClose = { showPreset = false })
+            }
+        }
+
         if (showDirPicker) {
             Box(Modifier.fillMaxSize().background(Bg)) {
                 DirPicker(
-                    start = File(prefs.outDir()),
+                    start = java.io.File(prefs.outDir()),
                     onDone = { d -> prefs.put(Prefs.K_OUT_DIR, d.absolutePath); showDirPicker = false },
                     onCancel = { showDirPicker = false }
                 )
             }
         }
-        if (showSpatial) {
+
+        if (showLayout) {
             Box(Modifier.fillMaxSize().background(Bg)) {
-                SpatialEditor(
-                    initial = spatial,
-                    previewPath = picked.firstOrNull()?.let {
-                        if (it.file != null) it.file!!.absolutePath else null
-                    },
-                    onApply = { spatial = it; Haptics.medium(view); showSpatial = false },
-                    onClose = { showSpatial = false }
+                HomeLayoutSettings(
+                    layout = homeLayout,
+                    onLayoutChange = { updateLayout(it) },
+                    onBack = { showLayout = false }
                 )
             }
         }
-        if (showPicker) {
-            Box(Modifier.fillMaxSize().background(Bg)) {
-                FilePicker(
-                    onDone = { picked = (picked + it).distinctBy { p -> p.path() }; showPicker = false },
-                    onCancel = { showPicker = false }
-                )
-            }
-        }
-        if (showPreset) {
-            Box(Modifier.fillMaxSize().background(Bg.copy(alpha = 0.55f)).clickable { showPreset = false })
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                PresetSheet(preset, onPick = { preset = it; showPreset = false }, onClose = { showPreset = false })
-            }
-        }
-        editing?.let { it ->
-            val input = if (it.file != null) it.file.absolutePath else runCatching { io.github.wwlgter.xingbian.engine.Probe.rawInputFor(ctx, it) }.getOrNull()
-            if (input != null) {
+
+        editing?.let { item ->
+            val file = item.file
+            if (file != null) {
                 Box(Modifier.fillMaxSize().background(Bg)) {
-                    if (it.kind() == Item.Kind.VIDEO) {
+                    if (item.kind() == Item.Kind.VIDEO) {
                         VideoEditor(
-                            path = input, displayName = it.name,
+                            path = file.absolutePath, displayName = item.name,
                             onClose = { editing = null },
                             onExported = { editing = null; tab = 2 }
                         )
                     } else {
                         AudioEditor(
-                            path = input, displayName = it.name,
+                            path = file.absolutePath, displayName = item.name,
                             onClose = { editing = null },
                             onExported = { editing = null; tab = 2 }
                         )
@@ -223,17 +337,41 @@ private fun Root() {
 
 @Composable
 private fun BottomBar(tab: Int, onTab: (Int) -> Unit) {
+    val items = listOf(
+        Triple("首页", R.drawable.ic_house, 0),
+        Triple("编辑", R.drawable.ic_square_pen, 1),
+        Triple("任务", R.drawable.ic_list_checks, 2),
+        Triple("设置", R.drawable.ic_settings, 3)
+    )
     Row(
-        Modifier.fillMaxWidth().background(Surface).padding(vertical = 8.dp),
+        Modifier.fillMaxWidth().background(Surface).padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        listOf("转换", "编辑", "任务", "设置").forEachIndexed { i, n ->
-            Text(
-                n,
-                style = if (i == tab) T15.copy(color = Violet) else T13,
-                modifier = Modifier.clickable { onTab(i) }.padding(horizontal = 40.dp, vertical = 10.dp)
-            )
+        items.forEach { (label, icon, index) ->
+            val selected = index == tab
+            Column(
+                Modifier.weight(1f)
+                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                    .clickable { onTab(index) }
+                    .padding(vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                AppIcon(
+                    res = icon,
+                    contentDescription = label,
+                    tint = if (selected) Accent else TextLow,
+                    size = 22.dp
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    label,
+                    style = T11.copy(
+                        color = if (selected) Accent else TextLow,
+                        fontWeight = if (selected) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal
+                    )
+                )
+            }
         }
     }
 }

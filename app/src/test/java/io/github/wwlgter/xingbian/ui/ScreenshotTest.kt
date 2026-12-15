@@ -9,22 +9,18 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * 把每个界面渲染成 PNG。
- *
- * 这不是「给用户看的截图」，是我自己的镜子 —— 每改一版界面就跑一次，
- * 看渲染出来的图判断层级、留白、对比度对不对，而不是凭想象。
+ * 把每个界面渲染成 PNG，用来看层级、留白、对比度。
+ * 浅色和深色各渲一遍；3D 人头用真机截图，不在 Paparazzi 里。
  */
 class ScreenshotTest {
 
     @get:Rule
     val paparazzi = Paparazzi(
-        // 1080×2400，跟用户那台一致。Paparazzi 的 DeviceConfig 用预置机型改尺寸更稳。
         deviceConfig = DeviceConfig.PIXEL_5.copy(screenHeight = 2400),
         theme = "android:Theme.Material.NoActionBar",
         showSystemUi = false
     )
 
-    /** 只为了渲染界面：造一个带真实大小的假文件，不走 IO。 */
     private fun fake(name: String, mb: Long, secs: Double = 0.0): Item {
         val it = Item.ofUri(
             android.net.Uri.parse("file:///sdcard/Download/$name"),
@@ -39,25 +35,40 @@ class ScreenshotTest {
     }
 
     @Test
-    fun `首页 空状态`() {
+    fun `首页_浅色`() {
         paparazzi.snapshot {
-            XingTheme {
-                HomeScreen(
-                    picked = emptyList(),
-                    preset = Presets.byId("asmr-voice")!!,
-                    spatial = null,
-                    busy = false,
-                    onPick = {}, onRemove = {}, onOpenPreset = {}, onOpenSpatial = {}, onStart = {}
+            XingTheme(darkTheme = false) {
+                HomeDashboard(
+                    picked = emptyList(), tasks = emptyList(), layout = HomeLayout.default(),
+                    onPickFile = {}, onOpenConvert = {}, onOpenAudio = {}, onOpenVideo = {},
+                    onOpenSpatial = {}, onOpenPreset = {}, onOpenTasks = {}, onOpenLayout = {}
                 )
             }
         }
     }
 
     @Test
-    fun `首页 三个文件`() {
+    fun `首页_深色`() {
         paparazzi.snapshot {
-            XingTheme {
-                HomeScreen(
+            XingTheme(darkTheme = true) {
+                HomeDashboard(
+                    picked = listOf(
+                        fake("午夜耳语-第03集.mp4", 420, 1920.0),
+                        fake("雨声录制-立体声.wav", 88, 300.0)
+                    ),
+                    tasks = emptyList(), layout = HomeLayout.default(),
+                    onPickFile = {}, onOpenConvert = {}, onOpenAudio = {}, onOpenVideo = {},
+                    onOpenSpatial = {}, onOpenPreset = {}, onOpenTasks = {}, onOpenLayout = {}
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `转换页_浅色`() {
+        paparazzi.snapshot {
+            XingTheme(darkTheme = false) {
+                ConvertScreen(
                     picked = listOf(
                         fake("午夜耳语-第03集.mp4", 420, 1920.0),
                         fake("雨声录制-立体声.wav", 88, 300.0),
@@ -68,33 +79,11 @@ class ScreenshotTest {
                         binaural = true
                         taps.add(SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 0.0, 0.0, 0.0))
                         taps.add(SpatialSpec.Tap(SpatialSpec.Channel.LEFT, 80, 90.0, 0.0, -3.0))
-                        taps.add(SpatialSpec.Tap(SpatialSpec.Channel.RIGHT, 160, 270.0, 0.0, -3.0))
-                        rotationDegPerSec = 60.0
                     },
                     busy = false,
-                    onPick = {}, onRemove = {}, onOpenPreset = {}, onOpenSpatial = {}, onStart = {}
+                    onBack = {}, onPick = {}, onRemove = {}, onOpenPreset = {},
+                    onOpenSpatial = {}, onStart = {}
                 )
-            }
-        }
-    }
-
-    @Test
-    fun `预设弹层`() {
-        paparazzi.snapshot {
-            XingTheme {
-                PresetSheet(
-                    current = Presets.byId("asmr-voice")!!,
-                    onPick = {}, onClose = {}
-                )
-            }
-        }
-    }
-
-    @Test
-    fun `任务页 三种状态`() {
-        paparazzi.snapshot {
-            XingTheme {
-                TasksScreen(tasks = emptyList(), onCancel = {}, onOpen = {})
             }
         }
     }
@@ -102,7 +91,7 @@ class ScreenshotTest {
     @Test
     fun `编辑入口`() {
         paparazzi.snapshot {
-            XingTheme {
+            XingTheme(darkTheme = true) {
                 EditorHub(
                     picked = listOf(
                         fake("午夜耳语-第03集.mp4", 420, 1920.0),
@@ -115,20 +104,40 @@ class ScreenshotTest {
     }
 
     @Test
-    fun `空间声场编辑器`() {
+    fun `预设弹层`() {
         paparazzi.snapshot {
-            XingTheme {
-                SpatialEditor(
-                    initial = SpatialSpec().apply {
-                        binaural = true
-                        taps.add(SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 0.0, 0.0, 0.0))
-                        taps.add(SpatialSpec.Tap(SpatialSpec.Channel.LEFT, 80, 90.0, 0.0, -3.0))
-                        taps.add(SpatialSpec.Tap(SpatialSpec.Channel.RIGHT, 160, 270.0, 0.0, -3.0))
-                        rotationDegPerSec = 60.0
-                    },
-                    previewPath = null,
-                    onApply = {}, onClose = {}
+            XingTheme(darkTheme = true) {
+                PresetSheet(
+                    current = Presets.byId("asmr-voice")!!,
+                    onPick = {}, onClose = {}
                 )
+            }
+        }
+    }
+
+    @Test
+    fun `任务页`() {
+        paparazzi.snapshot {
+            XingTheme(darkTheme = true) {
+                TasksScreen(tasks = emptyList(), onCancel = {}, onOpen = {})
+            }
+        }
+    }
+
+    @Test
+    fun `设置_深色`() {
+        paparazzi.snapshot {
+            XingTheme(darkTheme = true) {
+                SettingsScreen(themeMode = 2, onThemeMode = {}, onPickDir = {}, onOpenLayout = {})
+            }
+        }
+    }
+
+    @Test
+    fun `主界面布局`() {
+        paparazzi.snapshot {
+            XingTheme(darkTheme = false) {
+                HomeLayoutSettings(layout = HomeLayout.default(), onLayoutChange = {}, onBack = {})
             }
         }
     }

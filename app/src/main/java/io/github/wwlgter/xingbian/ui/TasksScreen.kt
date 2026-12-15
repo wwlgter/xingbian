@@ -1,5 +1,6 @@
 package io.github.wwlgter.xingbian.ui
 
+import io.github.wwlgter.xingbian.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -38,7 +39,7 @@ fun TasksScreen(tasks: List<Task>, onCancel: (Task) -> Unit, onOpen: (Task) -> U
                 Box(
                     Modifier.size(64.dp).clip(RoundedCornerShape(32.dp)).background(Surface2),
                     contentAlignment = Alignment.Center
-                ) { Text("⇢", style = T20.copy(color = TextLow)) }
+                ) { AppIcon(R.drawable.ic_list_checks, null, tint = TextLow, size = 26.dp) }
                 Spacer(Modifier.height(14.dp))
                 Text("还没有转换任务", style = T15)
                 Spacer(Modifier.height(5.dp))

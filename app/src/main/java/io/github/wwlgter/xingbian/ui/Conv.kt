@@ -32,10 +32,11 @@ fun outExt(s: Spec): String = when (s.mode) {
     }
 }
 
-/** 一个预设能接哪些文件。 */
+/** 一个预设能接哪些文件。视频 / 只换容器只接视频；音频预设可接音频，也可从视频里抽音轨。 */
 fun accepts(preset: Presets.Preset, item: Item): Boolean = when (preset.mode) {
     Spec.Mode.IMAGE -> item.kind() == Item.Kind.IMAGE
-    else -> item.kind() != Item.Kind.IMAGE
+    Spec.Mode.VIDEO, Spec.Mode.REMUX -> item.kind() == Item.Kind.VIDEO
+    else -> item.kind() == Item.Kind.AUDIO || item.kind() == Item.Kind.VIDEO
 }
 
 /** 按预设的模式建对应的 Spec。模式写错会导致 build() 报跨模式错误。 */
@@ -51,14 +52,20 @@ fun buildTasks(ctx: Context, items: List<Item>, preset: Presets.Preset, spatial:
     val dir = prefs.resolvedOutDir(ctx)
     if (!dir.exists() && !dir.mkdirs()) return Pair(emptyList(), "输出目录建不了：$dir")
 
+    // 先把不适用的文件挡掉，不能把音频塞给视频预设、或把图片塞给音频预设
+    val valid = items.filter { accepts(preset, it) }
+    if (valid.isEmpty()) return Pair(emptyList(), "这些文件不适用于「${preset.name}」")
+    val sp = spatial?.takeIf { it.hasEnabledTaps() }
+    val hrtfDir = if (sp != null && preset.mode == Spec.Mode.AUDIO) Hrtf.dir(ctx) else null
+
     val out = ArrayList<Task>()
     val seq = System.currentTimeMillis()
-    items.forEachIndexed { i, it ->
+    valid.forEachIndexed { i, it ->
         val spec = specFor(preset.mode, it.path())
         preset.apply(spec)
-        if (spatial != null && spec.mode == Spec.Mode.AUDIO) {
-            spec.spatial = spatial.copy()
-            spec.hrtfDir = Hrtf.dir(ctx)
+        if (sp != null && spec.mode == Spec.Mode.AUDIO) {
+            spec.spatial = sp.copy()
+            spec.hrtfDir = hrtfDir
         }
         spec.threads = prefs.threads()
         spec.stripMetadata = prefs.stripMeta()

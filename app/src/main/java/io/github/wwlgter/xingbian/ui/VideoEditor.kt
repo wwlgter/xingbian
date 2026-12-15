@@ -1,5 +1,6 @@
 package io.github.wwlgter.xingbian.ui
 
+import io.github.wwlgter.xingbian.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -106,7 +107,8 @@ fun VideoEditor(
             s.rotate = rotate
             if (mute) s.mute = true
             else {
-                s.audioCodec = "aac"
+                // VP9 要写 webm，webm 只收 opus 音轨；aac 会被封装阶段拒绝
+                s.audioCodec = if (codec == 2) "libopus" else "aac"
                 s.bitrateKbps = 128
                 if (abs(gainDb) > 0.01) s.gainDb = gainDb
             }
@@ -166,7 +168,11 @@ fun VideoEditor(
         if (!dir.exists()) dir.mkdirs()
         val base = displayName.substringBeforeLast('.').ifEmpty { "video" } + "-裁剪"
         val inExt = File(path).extension.lowercase()
-        val outExt = if (lossless && inExt in setOf("mkv", "webm", "mov", "ts", "m4v")) ".$inExt" else ".mp4"
+        val outExt = when {
+            lossless -> if (inExt.isEmpty() || inExt == "m4v") ".mp4" else ".$inExt"
+            codec == 2 -> ".webm"
+            else -> ".mp4"
+        }
         val out = Fs.unique(dir, base + outExt, false)
         spec.output = out.absolutePath
         val src = File(path)
@@ -181,12 +187,10 @@ fun VideoEditor(
             Modifier.fillMaxWidth().padding(start = 14.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                "‹ 返回", style = T13,
-                modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { onClose() }
-                    .padding(horizontal = 8.dp, vertical = 8.dp)
-            )
-            Spacer(Modifier.width(8.dp))
+            androidx.compose.material3.IconButton(onClick = onClose) {
+                AppIcon(R.drawable.ic_arrow_left, "返回", size = 22.dp)
+            }
+            Spacer(Modifier.width(2.dp))
             Text(
                 displayName, style = T15.copy(fontWeight = FontWeight.SemiBold),
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
@@ -216,9 +220,7 @@ fun VideoEditor(
                             modifier = Modifier.fillMaxSize()
                         )
                     }
-                    Text(
-                        "▶", style = T20.copy(color = Color.White.copy(alpha = 0.8f))
-                    )
+                    AppIcon(R.drawable.ic_play, null, tint = Color.White.copy(alpha = 0.9f), size = 34.dp)
                 }
 
                 Row(
@@ -360,7 +362,7 @@ fun VideoEditor(
                         .clickable { doExport() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("导出", style = T15.copy(color = Color(0xFF08060F), fontWeight = FontWeight.Bold))
+                    Text("导出", style = T15.copy(color = OnAccent, fontWeight = FontWeight.Bold))
                 }
             }
         }

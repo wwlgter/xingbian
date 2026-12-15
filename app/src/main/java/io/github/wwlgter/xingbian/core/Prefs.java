@@ -59,6 +59,8 @@ public final class Prefs {
     public static final String K_AFTER = "afterDone";
     public static final String K_KEEP_AWAKE = "keepAwake";
     public static final String K_THEME = "theme";
+    public static final String K_THEME_MODE = "themeMode";   // 0 跟随系统 1 暖白 2 石墨黑
+    public static final String K_HOME_LAYOUT = "homeLayout"; // 首页模块顺序/显示 JSON
     public static final String K_SHOW_HIDDEN = "showHidden";
     public static final String K_HIDE_SMALL = "hideSmall";
     public static final String K_LAST_DIR = "lastDir";

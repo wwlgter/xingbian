@@ -1,5 +1,6 @@
 package io.github.wwlgter.xingbian.ui
 
+import io.github.wwlgter.xingbian.R
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -79,7 +80,7 @@ private fun computePeaks(ctx: android.content.Context, path: String, buckets: In
     val raw = File(ctx.cacheDir, "waveform_${System.currentTimeMillis()}.raw")
     val args = arrayOf(
         "-hide_banner", "-nostdin", "-y", "-i", path, "-vn",
-        "-ac", "1", "-ar", "8000", "-f", "s16le", raw.absolutePath
+        "-ac", "1", "-ar", "4000", "-f", "s16le", raw.absolutePath
     )
     val s = try { FFmpegKit.executeWithArguments(args) } catch (e: Exception) { return null }
     if (!ReturnCode.isSuccess(s.returnCode) || !raw.isFile) { raw.delete(); return null }
@@ -127,6 +128,7 @@ fun AudioEditor(
     var showSpatial by remember { mutableStateOf(false) }
     var fmt by remember { mutableIntStateOf(0) }
     var playState by remember { mutableIntStateOf(0) }
+    var editBase by remember { mutableStateOf<Edits?>(null) }
     var err by remember { mutableStateOf("") }
 
     val duration = info?.duration ?: 0.0
@@ -149,10 +151,32 @@ fun AudioEditor(
     DisposableEffect(Unit) { onDispose { Preview.stop() } }
 
     fun commit(new: Edits) {
+        editBase = null
+        if (new == state) return
         undoStack.add(state)
         if (undoStack.size > 40) undoStack.removeAt(0)
         redoStack.clear()
         state = new
+    }
+
+    // 拖动滑杆时实时改声音，松手才记一步撤销，避免每一像素都进撤销栈
+    fun beginEdit() {
+        if (editBase == null) editBase = state
+    }
+
+    fun liveEdit(new: Edits) {
+        beginEdit()
+        state = new
+    }
+
+    fun endEdit() {
+        val base = editBase ?: return
+        editBase = null
+        if (base != state) {
+            undoStack.add(base)
+            if (undoStack.size > 40) undoStack.removeAt(0)
+            redoStack.clear()
+        }
     }
 
     fun buildSpec(): Spec? {
@@ -183,10 +207,13 @@ fun AudioEditor(
         playState = 1; err = ""
         Thread {
             val f = Preview.renderSpec(ctx, spec)
-            if (f == null) { playState = 0; err = "试听渲染失败" }
-            else {
-                val ok = Preview.play(f) { playState = 0 }
-                if (ok) playState = 2 else { playState = 0; err = "播放失败" }
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                if (f == null) {
+                    playState = 0; err = "试听渲染失败"
+                } else {
+                    val ok = Preview.play(f) { playState = 0 }
+                    if (ok) playState = 2 else { playState = 0; err = "播放失败" }
+                }
             }
         }.start()
     }
@@ -213,9 +240,10 @@ fun AudioEditor(
                 Modifier.fillMaxWidth().padding(start = 14.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("‹ 返回", style = T13, modifier = Modifier.clip(RoundedCornerShape(10.dp))
-                    .clickable { onClose() }.padding(horizontal = 8.dp, vertical = 8.dp))
-                Spacer(Modifier.width(8.dp))
+                androidx.compose.material3.IconButton(onClick = onClose) {
+                    AppIcon(R.drawable.ic_arrow_left, "返回", size = 22.dp)
+                }
+                Spacer(Modifier.width(2.dp))
                 Text(
                     displayName, style = T15.copy(fontWeight = FontWeight.SemiBold),
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
@@ -283,7 +311,10 @@ fun AudioEditor(
                                 state = redoStack.removeAt(redoStack.size - 1)
                             }
                         }
-                        EditBtn("还原", enabled = undoStack.isNotEmpty() || state.segments != listOf(0.0 to duration)) {
+                        EditBtn(
+                            "还原",
+                            enabled = state != Edits(segments = listOf(0.0 to duration))
+                        ) {
                             commit(Edits(segments = listOf(0.0 to duration)))
                             selA = 0.0; selB = 0.0
                         }
@@ -294,30 +325,30 @@ fun AudioEditor(
                         "效果",
                         style = T11, modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp)
                     )
-                    EdSlider("淡入", state.fadeIn.toFloat(), 0f..min(5.0, duration).toFloat(), "%.1fs".format(state.fadeIn)) { v ->
-                        state = state.copy(fadeIn = v.toDouble())
-                    }
-                    EdSlider("淡出", state.fadeOut.toFloat(), 0f..min(5.0, duration).toFloat(), "%.1fs".format(state.fadeOut)) { v ->
-                        state = state.copy(fadeOut = v.toDouble())
-                    }
-                    EdSlider("音量", state.gainDb.toFloat(), -24f..12f, "%+.1f dB".format(state.gainDb)) { v ->
-                        state = state.copy(gainDb = (Math.round(v * 10.0) / 10.0))
-                    }
-                    EdSlider("速度", state.tempo.toFloat(), 0.5f..2.0f, "%.2fx".format(state.tempo)) { v ->
-                        state = state.copy(tempo = (Math.round(v * 100.0) / 100.0))
-                    }
-                    EdSlider("低音", state.bassDb.toFloat(), -12f..12f, "%+d dB".format(state.bassDb)) { v ->
-                        state = state.copy(bassDb = v.roundToInt())
-                    }
-                    EdSlider("高音", state.trebleDb.toFloat(), -12f..12f, "%+d dB".format(state.trebleDb)) { v ->
-                        state = state.copy(trebleDb = v.roundToInt())
-                    }
+                    EdSlider("淡入", state.fadeIn.toFloat(), 0f..min(5.0, duration).toFloat(), "%.1fs".format(state.fadeIn),
+                        onChange = { v -> liveEdit(state.copy(fadeIn = v.toDouble())) },
+                        onChangeFinished = { endEdit() })
+                    EdSlider("淡出", state.fadeOut.toFloat(), 0f..min(5.0, duration).toFloat(), "%.1fs".format(state.fadeOut),
+                        onChange = { v -> liveEdit(state.copy(fadeOut = v.toDouble())) },
+                        onChangeFinished = { endEdit() })
+                    EdSlider("音量", state.gainDb.toFloat(), -24f..12f, "%+.1f dB".format(state.gainDb),
+                        onChange = { v -> liveEdit(state.copy(gainDb = (Math.round(v * 10.0) / 10.0))) },
+                        onChangeFinished = { endEdit() })
+                    EdSlider("速度", state.tempo.toFloat(), 0.5f..2.0f, "%.2fx".format(state.tempo),
+                        onChange = { v -> liveEdit(state.copy(tempo = (Math.round(v *100.0) / 100.0))) },
+                        onChangeFinished = { endEdit() })
+                    EdSlider("低音", state.bassDb.toFloat(), -12f..12f, "%+d dB".format(state.bassDb),
+                        onChange = { v -> liveEdit(state.copy(bassDb = v.roundToInt())) },
+                        onChangeFinished = { endEdit() })
+                    EdSlider("高音", state.trebleDb.toFloat(), -12f..12f, "%+d dB".format(state.trebleDb),
+                        onChange = { v -> liveEdit(state.copy(trebleDb = v.roundToInt())) },
+                        onChangeFinished = { endEdit() })
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Toggle("降噪", state.denoise) { state = state.copy(denoise = it) }
-                        Toggle("响度归一", state.loudnorm) { state = state.copy(loudnorm = it) }
+                        Toggle("降噪", state.denoise) { commit(state.copy(denoise = it)) }
+                        Toggle("响度归一", state.loudnorm) { commit(state.copy(loudnorm = it)) }
                     }
 
                     // 空间声场 + 试听
@@ -331,7 +362,7 @@ fun AudioEditor(
                         }
                         EditBtn(if (state.spatial == null) "设置 3D" else "调整") { showSpatial = true }
                         Spacer(Modifier.width(8.dp))
-                        EditBtn(when (playState) { 1 -> "渲染中…"; 2 -> "停止"; else -> "▶ 试听" },
+                        EditBtn(when (playState) { 1 -> "渲染中…"; 2 -> "停止"; else -> "试听" },
                             enabled = playState != 1) { doPreview() }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -359,7 +390,7 @@ fun AudioEditor(
                             .clickable { doExport() },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("导出", style = T15.copy(color = Color(0xFF08060F), fontWeight = FontWeight.Bold))
+                        Text("导出", style = T15.copy(color = OnAccent, fontWeight = FontWeight.Bold))
                     }
                 }
             }
@@ -370,7 +401,7 @@ fun AudioEditor(
                 SpatialEditor(
                     initial = state.spatial,
                     previewPath = path,
-                    onApply = { sp -> state = state.copy(spatial = sp); showSpatial = false },
+                    onApply = { sp -> commit(state.copy(spatial = sp)); showSpatial = false },
                     onClose = { showSpatial = false }
                 )
             }
@@ -407,6 +438,7 @@ private fun Waveform(
     onSelMove: (Double) -> Unit,
     onSelEnd: () -> Unit
 ) {
+    val colors = LocalXingColors.current
     Canvas(
         modifier.clip(RoundedCornerShape(14.dp)).background(Surface)
             .pointerInput(duration) {
@@ -436,14 +468,14 @@ private fun Waveform(
                 val i = min((x / w * n).toInt(), n - 1)
                 val a = pk[i] * (h * 0.42f)
                 drawLine(
-                    color = Violet.copy(alpha = 0.85f),
+                    color = colors.accent.copy(alpha = 0.85f),
                     start = Offset(x, cy - a), end = Offset(x, cy + a),
                     strokeWidth = 2f
                 )
                 x += 2f
             }
         } else {
-            drawLine(Color(0x338A68FF), Offset(0f, cy), Offset(w, cy), strokeWidth = 2f)
+            drawLine(colors.accent.copy(alpha = 0.25f), Offset(0f, cy), Offset(w, cy), strokeWidth = 2f)
         }
 
         // 被删掉的区域（不在保留片段里的）压暗
@@ -459,7 +491,7 @@ private fun Waveform(
             for ((a, b) in gaps) {
                 val x1 = (a / duration * w).toFloat()
                 val x2 = (b / duration * w).toFloat()
-                drawRect(Color(0xCC08060F), Offset(x1, 0f), androidx.compose.ui.geometry.Size(x2 - x1, h))
+                drawRect(colors.scrim, Offset(x1, 0f), androidx.compose.ui.geometry.Size(x2 - x1, h))
             }
         }
 
@@ -469,9 +501,9 @@ private fun Waveform(
             val b = max(selA, selB)
             val x1 = (a / duration * w).toFloat()
             val x2 = (b / duration * w).toFloat()
-            drawRect(Cyan.copy(alpha = 0.16f), Offset(x1, 0f), androidx.compose.ui.geometry.Size(x2 - x1, h))
-            drawLine(Cyan, Offset(x1, 0f), Offset(x1, h), strokeWidth = 2f)
-            drawLine(Cyan, Offset(x2, 0f), Offset(x2, h), strokeWidth = 2f)
+            drawRect(colors.accent.copy(alpha = 0.12f), Offset(x1, 0f), androidx.compose.ui.geometry.Size(x2 - x1, h))
+            drawLine(colors.accent, Offset(x1, 0f), Offset(x1, h), strokeWidth = 2f)
+            drawLine(colors.accent, Offset(x2, 0f), Offset(x2, h), strokeWidth = 2f)
         }
     }
 }
@@ -502,7 +534,14 @@ private fun Toggle(label: String, on: Boolean, onClick: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun EdSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, text: String, onChange: (Float) -> Unit) {
+private fun EdSlider(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    text: String,
+    onChange: (Float) -> Unit,
+    onChangeFinished: () -> Unit = {}
+) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -511,6 +550,7 @@ private fun EdSlider(label: String, value: Float, range: ClosedFloatingPointRang
         Slider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onChange,
+            onValueChangeFinished = onChangeFinished,
             valueRange = range,
             modifier = Modifier.weight(1f).height(34.dp),
             colors = SliderDefaults.colors(thumbColor = Cyan, activeTrackColor = Violet, inactiveTrackColor = Line)

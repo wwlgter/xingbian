@@ -33,8 +33,6 @@ import io.github.wwlgter.xingbian.engine.SpatialSpec
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val TAP_COLORS = listOf(Violet, Cyan, Ok, Color(0xFFFFC46B), Color(0xFFFF8FB1), Color(0xFF7EC8FF))
-
 private fun defaultSpatial(): SpatialSpec {
     val s = SpatialSpec()
     s.binaural = true
@@ -153,7 +151,7 @@ fun SpatialEditor(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 spec.taps.forEachIndexed { i, t ->
-                    val col = TAP_COLORS[i % TAP_COLORS.size]
+                    val col = tapColors[i % tapColors.size]
                     val on = i == sel
                     Text(
                         "声轨 ${i + 1}",
@@ -167,7 +165,7 @@ fun SpatialEditor(
                     )
                 }
                 Text(
-                    "＋ 加一条",
+                    "加一条",
                     style = T13.copy(color = Violet),
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
@@ -280,16 +278,19 @@ fun SpatialEditor(
                             playState = 1; err = ""
                             Thread {
                                 // 先用 C++ 实时引擎，听不到就退回「渲染 20 秒再播」
+                                val handler = android.os.Handler(android.os.Looper.getMainLooper())
                                 val live = Realtime.start(ctx, path, spec)
                                 if (live) {
-                                    playState = 3
+                                    handler.post { playState = 3 }
                                 } else {
                                     val f = Preview.renderSpatial(ctx, path, spec, hrtfDir)
-                                    if (f == null) {
-                                        playState = 0; err = "试听失败"
-                                    } else {
-                                        val ok = Preview.play(f) { playState = 0 }
-                                        if (ok) playState = 2 else { playState = 0; err = "播放失败" }
+                                    handler.post {
+                                        if (f == null) {
+                                            playState = 0; err = "试听失败"
+                                        } else {
+                                            val ok = Preview.play(f) { playState = 0 }
+                                            if (ok) playState = 2 else { playState = 0; err = "播放失败" }
+                                        }
                                     }
                                 }
                             }.start()
@@ -301,8 +302,8 @@ fun SpatialEditor(
                             previewPath == null -> "先选文件才能试听"
                             playState == 1 -> "正在准备…"
                             playState == 2 -> "停止试听"
-                            playState == 3 -> "■ 停止实时试听"
-                            else -> "⚡ 实时试听"
+                            playState == 3 -> "停止实时试听"
+                            else -> "实时试听"
                         },
                         style = T15.copy(color = if (previewPath == null) TextLow else TextHi)
                     )
@@ -378,6 +379,8 @@ private fun DummyHead(
     onSelect: (Int) -> Unit,
     onMove: (Int, Float, Float) -> Unit
 ) {
+    val colors = LocalXingColors.current
+    val tapColors = listOf(colors.accent, colors.textMid, colors.textLow, colors.ok, colors.textHi, colors.line)
     Canvas(modifier.pointerInput(spec, sel) {
         var active = -1
         detectDragGestures(
@@ -403,7 +406,7 @@ private fun DummyHead(
         // 背景柔光
         drawCircle(
             brush = Brush.radialGradient(
-                listOf(Violet.copy(alpha = 0.20f), Color.Transparent),
+                listOf(colors.accent.copy(alpha = 0.20f), Color.Transparent),
                 center = Offset(cx, cy), radius = h * 0.55f
             ),
             radius = h * 0.55f, center = Offset(cx, cy)
@@ -412,7 +415,7 @@ private fun DummyHead(
         // 声场轨道（虚线椭圆）
         val dash = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 7.dp.toPx()), 0f)
         drawOval(
-            color = Cyan.copy(alpha = 0.28f),
+            color = colors.textMid.copy(alpha = 0.28f),
             topLeft = Offset(cx - rx, cy - ry),
             size = Size(rx * 2, ry * 2),
             style = Stroke(width = 1.5.dp.toPx(), pathEffect = dash)
@@ -422,17 +425,17 @@ private fun DummyHead(
         val headW = h * 0.30f
         val headH = h * 0.44f
         val headTop = h * 0.17f
-        val face = Color(0xFF8A68FF)
+        val face = colors.accent
 
         // 底座 + 脖子
         drawRoundRect(
-            color = Color(0x22604A99),
+            color = colors.textMid.copy(alpha = 0.15f),
             topLeft = Offset(cx - headW * 1.05f, h * 0.88f),
             size = Size(headW * 2.1f, h * 0.075f),
             cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
         )
         drawRoundRect(
-            brush = Brush.verticalGradient(listOf(Color(0x558A68FF), Color(0x1A604A99))),
+            brush = Brush.verticalGradient(listOf(colors.textMid.copy(alpha = 0.35f), colors.textLow.copy(alpha = 0.1f))),
             topLeft = Offset(cx - headW * 0.26f, headTop + headH * 0.86f),
             size = Size(headW * 0.52f, h * 0.16f),
             cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
@@ -443,24 +446,24 @@ private fun DummyHead(
         val earH = headH * 0.26f
         val earY = headTop + headH * 0.42f
         drawOval(
-            brush = Brush.verticalGradient(listOf(Color(0x779A7CFF), Color(0x338A68FF))),
+            brush = Brush.verticalGradient(listOf(colors.textMid.copy(alpha = 0.45f), colors.textMid.copy(alpha = 0.2f))),
             topLeft = Offset(cx - headW * 0.5f - earW * 0.55f, earY),
             size = Size(earW, earH)
         )
         drawOval(
-            brush = Brush.verticalGradient(listOf(Color(0x779A7CFF), Color(0x338A68FF))),
+            brush = Brush.verticalGradient(listOf(colors.textMid.copy(alpha = 0.45f), colors.textMid.copy(alpha = 0.2f))),
             topLeft = Offset(cx + headW * 0.5f - earW * 0.45f, earY),
             size = Size(earW, earH)
         )
 
         // 半透明的头（alpha 0.28）
         val headGrad = Brush.verticalGradient(
-            listOf(Color(0x558A68FF), Color(0x338A68FF), Color(0x1F604A99)),
+            listOf(colors.textMid.copy(alpha = 0.35f), colors.textMid.copy(alpha = 0.2f), colors.textLow.copy(alpha = 0.12f)),
             startY = headTop, endY = headTop + headH
         )
         drawOval(brush = headGrad, topLeft = Offset(cx - headW / 2, headTop), size = Size(headW, headH))
         drawOval(
-            color = Color(0x99B9A6FF),
+            color = colors.textHi.copy(alpha = 0.6f),
             topLeft = Offset(cx - headW / 2, headTop), size = Size(headW, headH),
             style = Stroke(width = 1.2.dp.toPx())
         )
@@ -477,7 +480,7 @@ private fun DummyHead(
         spec.taps.forEachIndexed { i, t ->
             if (!t.enabled) return@forEachIndexed
             val p = dotPosition(t.azimuth, t.elevation, w, h)
-            val col = TAP_COLORS[i % TAP_COLORS.size]
+            val col = tapColors[i % tapColors.size]
             drawCircle(
                 brush = Brush.radialGradient(
                     listOf(col.copy(alpha = 0.45f), Color.Transparent),

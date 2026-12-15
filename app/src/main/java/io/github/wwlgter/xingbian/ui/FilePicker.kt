@@ -1,5 +1,6 @@
 package io.github.wwlgter.xingbian.ui
 
+import io.github.wwlgter.xingbian.R
 import android.net.Uri
 import android.os.Build
 import android.util.Size
@@ -95,7 +96,7 @@ fun FilePicker(
                     .padding(horizontal = 14.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("🔍", style = T13)
+                AppIcon(R.drawable.ic_search, null, tint = TextLow, size = 18.dp)
                 Spacer(Modifier.width(8.dp))
                 Box(Modifier.weight(1f)) {
                     if (query.isEmpty()) Text("搜文件名", style = T13.copy(color = TextLow))
@@ -107,7 +108,9 @@ fun FilePicker(
                     )
                 }
                 if (query.isNotEmpty()) {
-                    Text("✕", style = T13, modifier = Modifier.clickable { query = "" }.padding(4.dp))
+                    Box(Modifier.clickable { query = "" }.padding(4.dp)) {
+                        AppIcon(R.drawable.ic_x, "清空", tint = TextLow, size = 16.dp)
+                    }
                 }
             }
 
@@ -124,7 +127,7 @@ fun FilePicker(
                             .clickable { kind = k }
                             .padding(horizontal = 15.dp, vertical = 7.dp)
                     ) {
-                        Text(label, style = if (on) T13.copy(color = Color(0xFF0C0A18)) else T13)
+                        Text(label, style = if (on) T13.copy(color = OnAccent) else T13)
                     }
                 }
             }
@@ -181,7 +184,7 @@ fun FilePicker(
                     .background(if (picked.isEmpty()) Surface2 else Violet)
                     .clickable(enabled = picked.isNotEmpty()) { onDone(picked.values.toList()) }
                     .padding(horizontal = 28.dp, vertical = 13.dp)
-            ) { Text("加入", style = T15.copy(color = if (picked.isEmpty()) TextLow else Color(0xFF0C0A18))) }
+            ) { Text("加入", style = T15.copy(color = if (picked.isEmpty()) TextLow else OnAccent)) }
         }
     }
 }
@@ -210,7 +213,7 @@ private fun MediaRow(m: MediaFile, on: Boolean, onClick: () -> Unit) {
             Modifier.size(22.dp).clip(RoundedCornerShape(11.dp))
                 .background(if (on) Violet else Line),
             contentAlignment = Alignment.Center
-        ) { if (on) Text("✓", style = T11.copy(color = Color(0xFF0C0A18))) }
+        ) { if (on) AppIcon(R.drawable.ic_check, null, tint = OnAccent, size = 14.dp) }
     }
 }
 
@@ -382,7 +385,7 @@ private fun FolderBrowser(picked: Map<String, Item>, setPicked: (Map<String, Ite
                             Modifier.size(22.dp).clip(RoundedCornerShape(11.dp))
                                 .background(if (on) Violet else Line),
                             contentAlignment = Alignment.Center
-                        ) { if (on) Text("✓", style = T11.copy(color = Color(0xFF0C0A18))) }
+                        ) { if (on) AppIcon(R.drawable.ic_check, null, tint = OnAccent, size = 14.dp) }
                     }
                 }
             }

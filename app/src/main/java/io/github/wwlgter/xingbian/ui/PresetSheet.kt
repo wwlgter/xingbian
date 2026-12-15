@@ -1,5 +1,6 @@
 package io.github.wwlgter.xingbian.ui
 
+import io.github.wwlgter.xingbian.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -59,9 +60,7 @@ fun PresetSheet(
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 1.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (on) Brush.horizontalGradient(
-                                listOf(Violet.copy(alpha = 0.18f), Cyan.copy(alpha = 0.08f))
-                            ) else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)))
+                            .background(if (on) Surface2 else Color.Transparent)
                             .clickable { onPick(p) }
                             .padding(horizontal = 12.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -82,7 +81,7 @@ fun PresetSheet(
                             Text(p.desc, style = T11, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (on) {
-                            Text("✓", style = T15.copy(color = Violet, fontWeight = FontWeight.Bold))
+                            AppIcon(R.drawable.ic_check, null, tint = Accent, size = 18.dp)
                         }
                     }
                 }

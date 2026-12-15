@@ -13,6 +13,8 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <thread>
+#include <chrono>
 #include <vector>
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "xb_audio", __VA_ARGS__)
@@ -33,6 +35,7 @@ struct Tap {
     float el = 0;
     int delayMs = 0;
     float gainDb = 0;
+    float gainLinear = 1.f; // 预先算好，音频线程里不再做 powf
     int channel = 2; // 0 左 1 右 2 双
     bool enabled = true;
     int hrir = -1;   // 在 bank 里的下标
@@ -52,6 +55,8 @@ struct Engine {
 
     AAudioStream* stream = nullptr;
     std::atomic<bool> playing{false};
+    std::atomic<bool> stopping{false};
+    std::atomic<int> callbacks{0};
     std::atomic<long long> pos{0};
     double phase = 0;
 
@@ -191,28 +196,34 @@ static bool loadBank(Engine* e, const std::string& dir) {
     return true;
 }
 
+struct CallbackGuard {
+    std::atomic<int>* count;
+    ~CallbackGuard() { count->fetch_sub(1); }
+};
+
 static aaudio_data_callback_result_t dataCallback(AAudioStream* stream, void* userData,
                                                   void* audioData, int32_t numFrames) {
     Engine* e = (Engine*) userData;
+    if (!e || e->stopping.load()) return AAUDIO_CALLBACK_RESULT_STOP;
+    e->callbacks.fetch_add(1);
+    CallbackGuard guard{&e->callbacks};
     float* out = (float*) audioData;
     e->takeSnapshot();
+    if (e->stopping.load()) return AAUDIO_CALLBACK_RESULT_STOP;
 
-    const int totalFrames = (int) (e->pcm.size() / (size_t) (e->channels >= 1 ? e->channels : 1));
-    if (totalFrames <= 0 || e->snapCount <= 0) {
-        memset(out, 0, sizeof(float) * numFrames * 2);
+    const int channels = e->channels >= 1 ? e->channels : 1;
+    const int frames = (int) (e->pcm.size() / (size_t) channels);
+    if (frames <= 0 || e->snapCount <= 0) {
+        memset(out, 0, sizeof(float) * (size_t) numFrames * 2);
         return AAUDIO_CALLBACK_RESULT_CONTINUE;
     }
 
-    const int frames = totalFrames;
-    const int channels = e->channels;
     const float* pcm = e->pcm.data();
-
     long long p = e->pos.load();
     double ph = e->phase;
+    const double rotW = 2.0 * PI * ((double) e->snapRotation / 360.0) / e->sampleRate;
 
     for (int n = 0; n < numFrames; n++) {
-        long long idx = (p + n) % frames;
-        double t = (double) idx / e->sampleRate;
         float sumL = 0.f, sumR = 0.f;
 
         for (int ti = 0; ti < e->snapCount && ti < MAX_TAPS; ti++) {
@@ -221,18 +232,21 @@ static aaudio_data_callback_result_t dataCallback(AAudioStream* stream, void* us
             if (tp.hrir < 0 || tp.hrir >= (int) e->bank.size()) continue;
             const Hrir& h = e->bank[tp.hrir];
 
-            float g = powf(10.f, tp.gainDb / 20.f);
+            float g = tp.gainLinear;
             if (g > 4.f) g = 4.f;
 
             // 源位置：先取当前时间、再按延迟往前找
             long long base = (p + n) - (long long) tp.delayMs * e->sampleRate / 1000;
+            if (base < 0) continue;
+            const int baseIdx = (int) (base % frames);
             const int hl = (int) h.l.size();
+            const int hr = (int) h.r.size();
+            const int hn = hl < hr ? hl : hr;
 
             // 直截卷积：y[n] = Σ h[k] * x[n - delay - k]
-            for (int k = 0; k < hl; k++) {
-                long long si = base - k;
-                if (si < 0) break;
-                si %= frames;
+            for (int k = 0; k < hn; k++) {
+                int si = baseIdx - k;
+                if (si < 0) si += frames;
                 const float* fr = pcm + (size_t) si * channels;
                 float x;
                 if (channels >= 2) {
@@ -248,20 +262,19 @@ static aaudio_data_callback_result_t dataCallback(AAudioStream* stream, void* us
         }
 
         if (e->snapBinaural && e->snapRotation != 0.f) {
-            double w = 2.0 * PI * ((double) e->snapRotation / 360.0) / e->sampleRate;
             double c = cos(ph), s = sin(ph);
             float rl = (float) (sumL * c - sumR * s);
             float rr = (float) (sumL * s + sumR * c);
             sumL = rl;
             sumR = rr;
-            ph += w;
+            ph += rotW;
             if (ph > 2 * PI) ph -= 2 * PI;
             if (ph < -2 * PI) ph += 2 * PI;
         }
 
-        // 软限幅，防削波
-        sumL = tanhf(sumL);
-        sumR = tanhf(sumR);
+        // 只有接近削波时才做 tanh，省掉每样本两次昂贵的超越函数
+        if (sumL > 1.f || sumL < -1.f) sumL = tanhf(sumL);
+        if (sumR > 1.f || sumR < -1.f) sumR = tanhf(sumR);
         out[n * 2] = sumL;
         out[n * 2 + 1] = sumR;
     }
@@ -269,6 +282,22 @@ static aaudio_data_callback_result_t dataCallback(AAudioStream* stream, void* us
     e->pos.store((p + numFrames) % frames);
     e->phase = ph;
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
+}
+
+static void stopStreamAndWait(Engine* e) {
+    if (!e) return;
+    e->stopping.store(true);
+    AAudioStream* stream = e->stream;
+    e->stream = nullptr;
+    if (stream) {
+        AAudioStream_requestStop(stream);
+        AAudioStream_close(stream);
+    }
+    // 等音频回调彻底退出再返回，避免释放 Engine 时回调还在用
+    for (int i = 0; i < 500 && e->callbacks.load() > 0; i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    e->playing.store(false);
 }
 
 // ---------------------------------------------------------------------------
@@ -283,7 +312,7 @@ Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeCreate(JNIEnv*, jclass) {
 extern "C" JNIEXPORT jboolean JNICALL
 Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeLoad(JNIEnv* env, jclass, jlong h, jstring path) {
     Engine* e = (Engine*) h;
-    if (!e) return JNI_FALSE;
+    if (!e || e->stream != nullptr) return JNI_FALSE;
     const char* p = env->GetStringUTFChars(path, nullptr);
     FILE* f = fopen(p, "rb");
     env->ReleaseStringUTFChars(path, p);
@@ -308,7 +337,7 @@ Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeLoad(JNIEnv* env, jclass,
 extern "C" JNIEXPORT jboolean JNICALL
 Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeSetHrtfDir(JNIEnv* env, jclass, jlong h, jstring dir) {
     Engine* e = (Engine*) h;
-    if (!e) return JNI_FALSE;
+    if (!e || e->stream != nullptr) return JNI_FALSE;
     const char* d = env->GetStringUTFChars(dir, nullptr);
     std::string s(d);
     env->ReleaseStringUTFChars(dir, d);
@@ -324,6 +353,8 @@ Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeSetTap(JNIEnv*, jclass, j
     if (index >= e->tapCount) e->tapCount = index + 1;
     Tap& t = e->taps[index];
     t.az = az; t.el = el; t.delayMs = delayMs; t.gainDb = gainDb;
+    t.gainLinear = powf(10.f, gainDb / 20.f);
+    if (t.gainLinear > 4.f) t.gainLinear = 4.f;
     t.channel = channel; t.enabled = enabled;
     t.hrir = nearestHrir(e->bank, az, el);
 }
@@ -358,6 +389,7 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeStart(JNIEnv*, jclass, jlong h) {
     Engine* e = (Engine*) h;
     if (!e) return JNI_FALSE;
+    e->stopping.store(false);
     if (e->stream) {
         AAudioStream_requestStart(e->stream);
         e->playing.store(true);
@@ -397,12 +429,7 @@ extern "C" JNIEXPORT void JNICALL
 Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeStop(JNIEnv*, jclass, jlong h) {
     Engine* e = (Engine*) h;
     if (!e) return;
-    if (e->stream) {
-        AAudioStream_requestStop(e->stream);
-        AAudioStream_close(e->stream);
-        e->stream = nullptr;
-    }
-    e->playing.store(false);
+    stopStreamAndWait(e);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -430,9 +457,6 @@ extern "C" JNIEXPORT void JNICALL
 Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeRelease(JNIEnv*, jclass, jlong h) {
     Engine* e = (Engine*) h;
     if (!e) return;
-    if (e->stream) {
-        AAudioStream_requestStop(e->stream);
-        AAudioStream_close(e->stream);
-    }
+    stopStreamAndWait(e);
     delete e;
 }

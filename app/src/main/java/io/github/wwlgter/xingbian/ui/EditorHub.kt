@@ -1,5 +1,6 @@
 package io.github.wwlgter.xingbian.ui
 
+import io.github.wwlgter.xingbian.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -45,7 +46,7 @@ fun EditorHub(
         ) {
             Column(
                 Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
-                    .background(Brush.verticalGradient(listOf(Color(0xFF2A1F5C), Color(0xFF15122A))))
+                    .background(Surface)
                     .clickable { onPickFile() }
                     .padding(16.dp)
             ) {
@@ -55,7 +56,7 @@ fun EditorHub(
             }
             Column(
                 Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
-                    .background(Brush.verticalGradient(listOf(Color(0xFF123A3A), Color(0xFF15122A))))
+                    .background(Surface)
                     .clickable { onPickFile() }
                     .padding(16.dp)
             ) {
@@ -77,7 +78,7 @@ fun EditorHub(
                 Spacer(Modifier.height(14.dp))
                 Text(
                     "选择文件",
-                    style = T15.copy(color = Color(0xFF08060F), fontWeight = FontWeight.SemiBold),
+                    style = T15.copy(color = OnAccent, fontWeight = FontWeight.SemiBold),
                     modifier = Modifier.clip(RoundedCornerShape(22.dp))
                         .background(Brush.horizontalGradient(listOf(Violet, Cyan)))
                         .clickable { onPickFile() }
@@ -108,7 +109,10 @@ fun EditorHub(
                                 style = T11
                             )
                         }
-                        Text("编辑 ›", style = T13.copy(color = Violet))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("编辑", style = T13.copy(color = Accent))
+                            AppIcon(R.drawable.ic_chevron_right, null, tint = Accent, size = 16.dp)
+                        }
                     }
                 }
                 item {
@@ -121,7 +125,11 @@ fun EditorHub(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("＋ 再加几个", style = T13.copy(color = Violet))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            AppIcon(R.drawable.ic_plus, null, tint = Accent, size = 16.dp)
+                            Spacer(Modifier.width(4.dp))
+                            Text("再加几个", style = T13.copy(color = Accent))
+                        }
                     }
                 }
             }

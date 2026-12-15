@@ -21,10 +21,14 @@ object Preview {
     private var player: MediaPlayer? = null
     private var current: File? = null
 
+    /** 只能在主线程调用；重复调用安全。 */
     fun stop() {
-        runCatching { player?.stop() }
-        runCatching { player?.release() }
+        val p = player
         player = null
+        if (p != null) {
+            runCatching { if (p.isPlaying) p.stop() }
+            runCatching { p.release() }
+        }
     }
 
     /** 渲染前 20 秒。成功返回临时文件。 */
@@ -79,15 +83,19 @@ object Preview {
         return out
     }
 
+    /**
+     * 只能在主线程调用。用 prepareAsync，避免在主线程等文件解码；
+     * 结束 / 出错都会在主线程回调 onEnd。
+     */
     fun play(file: File, onEnd: () -> Unit): Boolean {
         stop()
         return try {
             val p = MediaPlayer()
             p.setDataSource(file.absolutePath)
-            p.setOnCompletionListener { onEnd() }
-            p.setOnErrorListener { _, _, _ -> onEnd(); true }
-            p.prepare()
-            p.start()
+            p.setOnCompletionListener { stop(); onEnd() }
+            p.setOnErrorListener { _, _, _ -> stop(); onEnd(); true }
+            p.setOnPreparedListener { it.start() }
+            p.prepareAsync()
             player = p
             true
         } catch (e: Exception) {

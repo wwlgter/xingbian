@@ -17,18 +17,27 @@ object Hrtf {
         synchronized(this) {
             cached?.let { return it }
             val d = File(ctx.filesDir, "hrtf")
-            if (!File(d, "manifest.txt").isFile) {
+            val names = runCatching { ctx.assets.list("hrtf") }.getOrNull() ?: emptyArray()
+            val manifest = File(d, "manifest.txt")
+            val complete = manifest.isFile && names.isNotEmpty() && names.all { File(d, it).isFile }
+            if (!complete) {
                 d.mkdirs()
-                val names = runCatching { ctx.assets.list("hrtf") }.getOrNull() ?: emptyArray()
                 for (n in names) {
+                    // 复制到临时文件再改名，避免中断后留下半个文件被当成可用
+                    val target = File(d, n)
+                    val tmp = File(d, n + ".tmp")
                     runCatching {
                         ctx.assets.open("hrtf/$n").use { input ->
-                            File(d, n).outputStream().use { out -> input.copyTo(out, 64 * 1024) }
+                            tmp.outputStream().use { out -> input.copyTo(out, 64 * 1024) }
                         }
-                    }
+                        if (target.exists()) target.delete()
+                        tmp.renameTo(target)
+                    }.onFailure { tmp.delete() }
                 }
             }
-            cached = d.absolutePath
+            // 全部复制成功才缓存；失败下次还会重试
+            val ok = manifest.isFile && names.isNotEmpty() && names.all { File(d, it).isFile }
+            if (ok) cached = d.absolutePath
             return d.absolutePath
         }
     }

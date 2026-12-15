@@ -15,6 +15,12 @@ import coil.memory.MemoryCache
  */
 class XingApp : Application(), ImageLoaderFactory {
 
+    override fun onCreate() {
+        super.onCreate()
+        // 后台提前把 HRTF 资源解出来，别等到第一次打开 3D 声场时卡主线程
+        io.github.wwlgter.xingbian.core.Hrtf.preload(this)
+    }
+
     override fun newImageLoader(): ImageLoader =
         ImageLoader.Builder(this)
             .components { add(VideoFrameDecoder.Factory()) }

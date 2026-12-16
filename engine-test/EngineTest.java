@@ -1989,7 +1989,7 @@ public class EngineTest {
             eq(s.mode, Spec.Mode.AUDIO, "mode");
             eq(s.input, m("a.mp4"), "input"); eq(s.output, o("b.mp3"), "output");
             eq(s.audioCodec, "libmp3lame", "audioCodec");
-            eq(s.sampleRate, 0, "sampleRate 应为 0（跟随源）"); eq(s.channels, 1, "声道");
+            eq(s.sampleRate, 0, "sampleRate 应为 0（跟随源）"); eq(s.channels, 0, "声道应保留源");
             eq(s.loudnorm, true, "loudnorm");
         }});
 
@@ -2002,12 +2002,19 @@ public class EngineTest {
                     case VIDEO: ext = ".mp4"; break;
                     case IMAGE: ext = ".jpg"; break;
                     case REMUX: ext = ".mkv"; break;
-                    default: ext = p.id.equals("lossless-wav") ? ".wav" : ".mp3"; break;
+                    default:
+                        if (p.id.equals("audio-best")) ext = ".m4a";
+                        else if (p.id.equals("aac-hq")) ext = ".m4a";
+                        else if (p.id.equals("lossless-wav")) ext = ".wav";
+                        else if (p.id.equals("flac-lossless")) ext = ".flac";
+                        else ext = ".mp3";
+                        break;
                 }
                 String in = p.mode == Spec.Mode.IMAGE ? m("photo_2000x1500.png") : m("stereo48_av.mp4");
                 out = o("x" + ext);
                 s = specOfMode(p.mode, in, out);
                 p.apply(s);
+                if (p.id.equals("asmr-surround")) s.hrtfDir = hrtfDir();
                 try {
                     FfmpegArgs.build(s);
                 } catch (IllegalArgumentException e) {

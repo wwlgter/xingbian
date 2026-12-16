@@ -85,9 +85,10 @@ public final class FfmpegArgs {
             a.add("-vn");
         } else {
             // 末尾的 ? 让「没有音轨」时 ffmpeg 直接报 Output file does not contain any stream，
-            // 而不是悄悄产出空文件。显式只挑音频流（不写 -vn 是为了给封面留位置）
+            // 而不是悄悄产出空文件。显式只挑音频流；目标容器能带封面时不加 -vn，否则照旧禁视频
             a.add("-map");
             a.add("0:a:0?");
+            if (!coverWanted(s)) a.add("-vn");
         }
 
         if ("copy".equals(codec)) {
@@ -140,12 +141,16 @@ public final class FfmpegArgs {
         if (!spatial && !hasSegments) addCover(s, a);
     }
 
+    private static boolean coverWanted(Spec s) {
+        if (s.info == null || s.info.coverStreamIndex < 0) return false;
+        String ext = ext(s.output);
+        return "mp3".equals(ext) || "m4a".equals(ext) || "mp4".equals(ext)
+                || "flac".equals(ext) || "ogg".equals(ext) || "opus".equals(ext);
+    }
+
     /** 封面（attached_pic）只在音频模式、目标容器支持时按原样复制，不进主视频流。 */
     private static void addCover(Spec s, List<String> a) {
-        if (s.info == null || s.info.coverStreamIndex < 0) return;
-        String ext = ext(s.output);
-        if (!("mp3".equals(ext) || "m4a".equals(ext) || "mp4".equals(ext)
-                || "flac".equals(ext) || "ogg".equals(ext) || "opus".equals(ext))) return;
+        if (!coverWanted(s)) return;
         a.add("-map");
         a.add("0:" + s.info.coverStreamIndex);
         a.add("-c:v");

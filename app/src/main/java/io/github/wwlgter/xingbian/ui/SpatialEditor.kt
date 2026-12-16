@@ -88,7 +88,7 @@ fun SpatialEditor(
 
     // 实时播放时，改参数立刻生效
     LaunchedEffect(spec) {
-        if (playState == 3) Realtime.update(spec)
+        if (playState == 2) Realtime.update(spec, 0f)
     }
 
     fun update(block: (SpatialSpec) -> Unit) {
@@ -303,34 +303,36 @@ fun SpatialEditor(
                     text = when (playState) {
                         1 -> "准备中…"
                         2 -> "停止试听"
-                        3 -> "停止实时试听"
-                        else -> "试听"
+                        else -> "试听（整段实时）"
                     },
                     onClick = {
                         val path = previewPath
                         if (path != null) {
                             if (playState == 2) {
-                                Preview.stop(); playState = 0
-                            } else if (playState == 3) {
-                                Realtime.stop(); playState = 0
-                            } else {
+                                Realtime.pause(); Preview.stop(); playState = 0
+                            } else if (playState != 1) {
                                 playState = 1; err = ""
                                 val snap = spec.copy()
                                 Thread {
                                     val handler = Handler(Looper.getMainLooper())
-                                    val live = if (snap.taps.any { it.clips != null }) false else Realtime.start(ctx, path, snap)
-                                    if (live) {
-                                        handler.post { if (active.get()) playState = 3 }
-                                    } else {
-                                        val f = Preview.renderSpatial(ctx, path, snap, hrtfDir)
-                                        handler.post {
-                                            if (!active.get()) return@post
-                                            if (f == null) {
-                                                playState = 0; err = "试听失败"
-                                            } else {
-                                                val ok = Preview.play(f) { playState = 0 }
-                                                if (ok) playState = 2 else { playState = 0; err = "播放失败" }
-                                            }
+                                    val live = Realtime.start(ctx, path, snap, 0f, 0L)
+                                    handler.post {
+                                        if (!active.get()) return@post
+                                        if (live) {
+                                            playState = 2
+                                        } else {
+                                            Thread {
+                                                val f = Preview.renderSpatial(ctx, path, snap, hrtfDir, seconds = 0)
+                                                handler.post {
+                                                    if (!active.get()) return@post
+                                                    if (f == null) {
+                                                        playState = 0; err = "试听失败"
+                                                    } else {
+                                                        val ok = Preview.play(f) { playState = 0 }
+                                                        if (ok) playState = 2 else { playState = 0; err = "播放失败" }
+                                                    }
+                                                }
+                                            }.start()
                                         }
                                     }
                                 }.start()
@@ -339,7 +341,7 @@ fun SpatialEditor(
                     },
                     enabled = previewPath != null && playState != 1,
                     modifier = Modifier.weight(1f),
-                    icon = if (playState == 2 || playState == 3) R.drawable.ic_square else R.drawable.ic_play
+                    icon = if (playState == 2) R.drawable.ic_square else R.drawable.ic_play
                 )
                 PrimaryButton(
                     text = "应用这个声场",

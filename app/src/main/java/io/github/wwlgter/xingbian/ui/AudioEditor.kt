@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
@@ -52,6 +53,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -187,6 +189,8 @@ fun AudioEditor(
     var playhead by remember { mutableDoubleStateOf(0.0) }
     var pps by remember { mutableFloatStateOf(40f) }
     var playState by remember { mutableIntStateOf(0) }
+    var fallback by remember { mutableStateOf(false) }
+    val alive = remember { AtomicBoolean(true) }
     var fmt by remember { mutableIntStateOf(0) }
     var showFx by remember { mutableStateOf(false) }
     var showSpatial by remember { mutableStateOf(false) }
@@ -221,7 +225,13 @@ fun AudioEditor(
         loading = false
     }
 
-    DisposableEffect(Unit) { onDispose { Preview.stop() } }
+    DisposableEffect(Unit) {
+        onDispose {
+            alive.set(false)
+            Preview.stop()
+            Realtime.release()
+        }
+    }
 
     fun pushUndo(base: Project) {
         undoStack.add(base)
@@ -231,15 +241,16 @@ fun AudioEditor(
 
     fun stopPlayback() {
         if (playState != 0) {
+            Realtime.pause()
             Preview.stop()
             playState = 0
+            fallback = false
         }
     }
 
     fun commit(new: Project) {
         editBase = null
         if (new == project) return
-        stopPlayback()
         pushUndo(project)
         project = new
     }
@@ -255,7 +266,6 @@ fun AudioEditor(
         val base = editBase ?: return
         editBase = null
         if (base != project) {
-            stopPlayback()
             pushUndo(base)
         }
     }
@@ -383,32 +393,68 @@ fun AudioEditor(
     }
 
     fun doPlay() {
-        if (playState != 0) { stopPlayback(); return }
+        if (playState == 1) return
+        if (playState == 2) {
+            // 暂停（Realtime 保持流和位置；fallback 直接停）
+            Realtime.pause()
+            if (fallback) Preview.stop()
+            playState = 0
+            fallback = false
+            return
+        }
         if (project.tracks.isEmpty() || total <= 0.05) { err = "时间轴是空的"; return }
-        val spec = buildSpec("")
-        playState = 1; err = ""
+        val startMs = (playhead * 1000).toLong()
+        val specNow = project.toSpatial()
+        val gainNow = project.gainDb.toFloat()
+        playState = 1; err = ""; fallback = false
         Thread {
-            val f = Preview.renderSpec(ctx, spec, seconds = 60)
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                if (f == null) {
-                    playState = 0; err = "试听渲染失败（可能片段外面没有内容？）"
-                } else {
-                    val ok = Preview.play(f) { playState = 0 }
-                    if (ok) playState = 2 else { playState = 0; err = "播放失败" }
+            val handler = android.os.Handler(android.os.Looper.getMainLooper())
+            val live = Realtime.start(ctx, path, specNow, gainNow, startMs)
+            if (live) {
+                handler.post { if (alive.get()) playState = 2 }
+            } else {
+                // 回退：整条渲染试听（没有时长上限，可能慢），不再是之前的前 60 秒
+                handler.post { if (alive.get()) err = "实时播放不可用，正在整段渲染试听…" }
+                val spec = buildSpec("")
+                val f = Preview.renderSpec(ctx, spec, seconds = 0)
+                handler.post {
+                    if (!alive.get()) return@post
+                    if (f == null) {
+                        playState = 0; err = "试听失败"
+                    } else {
+                        fallback = true
+                        val ok = Preview.play(f) { playState = 0; fallback = false }
+                        if (ok) playState = 2 else { playState = 0; fallback = false; err = "播放失败" }
+                    }
                 }
             }
         }.start()
     }
 
-    // 试听时让播放头跟着走
+    // 播放时让播放头跟着实时引擎走
     LaunchedEffect(playState) {
         if (playState == 2) {
             while (true) {
-                val ms = Preview.positionMs()
+                val ms = if (fallback) Preview.positionMs().toLong() else Realtime.positionMs()
                 playhead = (ms / 1000.0).coerceIn(0.0, max(total, 0.01))
                 if (playState != 2) break
-                delay(50)
+                if (!fallback && !Realtime.isPlaying()) {
+                    // 播到结尾（或引擎停了）
+                    if (Realtime.positionMs() >= (total * 1000).toLong() - 120) {
+                        playhead = total
+                        playState = 0
+                        break
+                    }
+                }
+                delay(40)
             }
+        }
+    }
+
+    // 播放中改工程（片段/音量/3D）立刻生效
+    LaunchedEffect(project) {
+        if (playState == 2 && !fallback) {
+            Realtime.update(project.toSpatial(), project.gainDb.toFloat())
         }
     }
 
@@ -493,7 +539,7 @@ fun AudioEditor(
                         ) {
                             AppIcon(
                                 if (playState == 2) R.drawable.ic_pause else R.drawable.ic_play,
-                                if (playState == 2) "暂停" else "试听", tint = OnAccent, size = 18.dp
+                                if (playState == 2) "暂停" else "播放", tint = OnAccent, size = 18.dp
                             )
                         }
                     }
@@ -502,7 +548,7 @@ fun AudioEditor(
                         style = T13.copy(fontWeight = FontWeight.Medium), modifier = Modifier.width(112.dp)
                     )
                     if (playState == 1) {
-                        Text("生成试听…", style = T11, modifier = Modifier.weight(1f))
+                        Text("准备实时试听…", style = T11, modifier = Modifier.weight(1f))
                     } else {
                         Spacer(Modifier.weight(1f))
                     }
@@ -533,7 +579,11 @@ fun AudioEditor(
                             Box(Modifier.width(contentW.dp).height(contentH.dp)) {
                                 Column {
                                     Ruler(total, pps) { t ->
-                                        playhead = t.coerceIn(0.0, max(total, 0.0))
+                                        val tt = t.coerceIn(0.0, max(total, 0.0))
+                                        playhead = tt
+                                        if (playState == 2 && !fallback) {
+                                            Realtime.seek((tt * 1000).toLong())
+                                        }
                                     }
                                     project.tracks.forEachIndexed { ti, tr ->
                                         TrackRow(
@@ -585,7 +635,10 @@ fun AudioEditor(
                         if (selTrackObj != null) {
                             ToolBtn("复制声轨", R.drawable.ic_copy) { duplicateTrack() }
                         }
-                        ToolBtn("3D", R.drawable.ic_rotate_3d) { showSpatial = true }
+                        ToolBtn("3D", R.drawable.ic_rotate_3d) {
+                            if (playState == 2) { Realtime.pause(); playState = 0; fallback = false }
+                            showSpatial = true
+                        }
                         ToolBtn(if (showFx) "收起效果" else "效果", R.drawable.ic_sliders_horizontal) { showFx = !showFx }
                     }
 
@@ -636,11 +689,15 @@ fun AudioEditor(
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         SecondaryButton(
-                            text = if (playState == 1) "生成中…" else "试听",
+                            text = when (playState) {
+                                1 -> "准备中…"
+                                2 -> "暂停"
+                                else -> "播放（实时）"
+                            },
                             onClick = { doPlay() },
                             enabled = playState != 1,
                             modifier = Modifier.weight(1f),
-                            icon = if (playState == 2) R.drawable.ic_square else R.drawable.ic_play
+                            icon = if (playState == 2) R.drawable.ic_pause else R.drawable.ic_play
                         )
                         PrimaryButton(
                             text = "导出",
@@ -649,7 +706,7 @@ fun AudioEditor(
                         )
                     }
                     Text(
-                        "试听只渲染前 60 秒，导出是整条时间轴",
+                        "实时试听：整条时间轴；改片段/音量/3D 立即生效；导出仍是整条",
                         style = T11, modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
                     )
                 }

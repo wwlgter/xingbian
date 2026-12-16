@@ -41,15 +41,15 @@ object Preview {
         return runRender(out, spec)
     }
 
-    /** 渲染 3D 空间声场的前 20 秒（真实 HRTF 卷积），听到的就是成品。 */
-    fun renderSpatial(ctx: Context, input: String, spatial: SpatialSpec, hrtfDir: String): File? {
+    /** 渲染 3D 空间声场（真实 HRTF 卷积），听到的就是成品。seconds<=0 表示整段（回退用，可能较慢）。 */
+    fun renderSpatial(ctx: Context, input: String, spatial: SpatialSpec, hrtfDir: String, seconds: Int = 0): File? {
         val out = File(ctx.cacheDir, "preview_${System.currentTimeMillis()}.m4a")
         val spec = Spec.audio(input, out.absolutePath)
         spec.audioCodec = "aac"
         spec.bitrateKbps = 192
         spec.spatial = spatial.copy()
         spec.hrtfDir = hrtfDir
-        return runRender(out, spec)
+        return runRender(out, spec, seconds)
     }
 
     /** 任意 Spec 试听（编辑器里带着剪辑/效果/空间声场的完整方案）。最长 [seconds] 秒。 */
@@ -65,11 +65,13 @@ object Preview {
     /** 当前播放进度（毫秒），没在播时返回 0。 */
     fun positionMs(): Int = try { player?.currentPosition?.coerceAtLeast(0) ?: 0 } catch (e: Exception) { 0 }
 
-    /** -t 20 必须放在输出文件之前才生效。 */
+    /** seconds<=0 表示不截断（整段）；-t 必须放在输出文件之前才生效。 */
     private fun runRender(out: File, spec: Spec, seconds: Int = 20): File? {
         val args = FfmpegArgs.build(spec).toMutableList()
-        args.add(args.size - 1, "-t")
-        args.add(args.size - 1, seconds.toString())
+        if (seconds > 0) {
+            args.add(args.size - 1, "-t")
+            args.add(args.size - 1, seconds.toString())
+        }
 
         val session = try {
             FFmpegKit.executeWithArguments(args.toTypedArray())

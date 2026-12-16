@@ -23,7 +23,11 @@ data class TaskUi(
     val presetName: String,
     val outInfo: String,
     val ref: Task
-)
+) {
+    val isFinished: Boolean
+        get() = state == Task.State.DONE || state == Task.State.FAILED ||
+                state == Task.State.CANCELLED || state == Task.State.SKIPPED
+}
 
 fun Task.toUi(): TaskUi = TaskUi(
     id = id,

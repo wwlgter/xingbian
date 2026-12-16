@@ -9,61 +9,115 @@ import io.github.wwlgter.xingbian.engine.SpatialSpec
 import java.io.File
 
 /**
- * 实时试听：先用 ffmpeg 解出前 30 秒的 48k 立体声 PCM，交给 C++ 引擎播放。
- * 拖动声源/改延迟时只需要 setSpec()，声音立刻变。
+ * 实时试听（时间轴引擎，无时长限制）：
+ * 第一次把源文件整段解码成缓存 PCM（48k 立体声 16bit，约 11MB/分钟，mmap 读取，编辑结束可删）；
+ * 之后由 C++ AAudio 实时混音 + HRIR 卷积，播放/暂停/定位/改参数（片段、音量、3D 方向）立刻生效。
  *
- * 所有公开方法都加锁：开始播放可能在后台线程，停止/改参数在主线程。
+ * 解码单独一把锁，不让 UI 线程的 update() 卡在解码上。
  */
 object Realtime {
     private var audio: NativeAudio? = null
     private var loadedFor: String? = null
+    private val pcmLock = Any()
+    private val nativeLock = Any()
 
-    @Synchronized
-    fun isPlaying(): Boolean = audio?.isPlaying() == true
+    private fun pcmFile(ctx: Context) = File(ctx.cacheDir, "pcm_preview.s16")
+    private fun keyFile(ctx: Context) = File(ctx.cacheDir, "pcm_preview.key")
 
-    @Synchronized
-    fun start(ctx: Context, path: String, spec: SpatialSpec): Boolean {
-        val pcm = File(ctx.cacheDir, "rt_preview.pcm")
-        if (loadedFor != path || !pcm.isFile || pcm.length() < 48000L * 8) {
+    private fun stamp(path: String): String {
+        val f = File(path)
+        return path + "|" + f.length() + "|" + f.lastModified()
+    }
+
+    /** 把源解码成 48k 立体声 16bit PCM 缓存。返回 false 表示解码失败。 */
+    fun prepare(ctx: Context, path: String): Boolean {
+        val want = stamp(path)
+        val f = pcmFile(ctx)
+        val key = keyFile(ctx)
+        synchronized(pcmLock) {
+            if (f.isFile && f.length() > 4800L && key.isFile && runCatching { key.readText() }.getOrNull() == want) {
+                return true
+            }
             val args = arrayOf(
-                "-hide_banner", "-nostdin", "-y", "-i", path, "-t", "30", "-vn",
-                "-ac", "2", "-ar", "48000", "-f", "f32le", pcm.absolutePath
+                "-hide_banner", "-nostdin", "-y", "-i", path, "-vn",
+                "-ac", "2", "-ar", "48000", "-f", "s16le", f.absolutePath
             )
             val s = try { FFmpegKit.executeWithArguments(args) } catch (e: Exception) { return false }
-            if (!ReturnCode.isSuccess(s.returnCode)) return false
-            loadedFor = path
-        }
-        try {
-            audio?.close()
-            audio = null
-            val a = NativeAudio()
-            if (!a.setHrtfDir(Hrtf.dir(ctx))) { a.close(); return false }
-            if (!a.loadPcm(pcm.absolutePath)) { a.close(); return false }
-            a.setSpec(spec)
-            if (!a.start()) { a.close(); return false }
-            audio = a
+            if (!ReturnCode.isSuccess(s.returnCode) || !f.isFile || f.length() < 4800L) {
+                runCatching { f.delete() }
+                return false
+            }
+            runCatching { key.writeText(want) }
             return true
-        } catch (t: Throwable) {
-            try { audio?.close() } catch (_: Throwable) { }
-            audio = null
-            return false
         }
     }
 
-    @Synchronized
-    fun update(spec: SpatialSpec) {
-        try { audio?.setSpec(spec) } catch (t: Throwable) { }
+    /** 准备好 PCM 并开始从 seekMs 播放。true = 实时引擎已接管。 */
+    fun start(ctx: Context, path: String, spec: SpatialSpec, masterGainDb: Float = 0f, seekMs: Long = 0L): Boolean {
+        if (!prepare(ctx, path)) return false
+        synchronized(nativeLock) {
+            try {
+                var a = audio
+                if (a == null || loadedFor != path) {
+                    runCatching { a?.close() }
+                    a = NativeAudio()
+                    if (!a.setHrtfDir(Hrtf.dir(ctx))) { a.close(); return false }
+                    if (!a.loadPcm16(pcmFile(ctx).absolutePath)) { a.close(); return false }
+                    audio = a
+                    loadedFor = path
+                }
+                val eng = a ?: return false
+                eng.setTimeline(spec, masterGainDb)
+                eng.seek(seekMs)
+                if (!eng.start()) return false
+                return true
+            } catch (t: Throwable) {
+                runCatching { audio?.close() }
+                audio = null
+                loadedFor = null
+                return false
+            }
+        }
     }
 
-    @Synchronized
+    /** 播放中改参数（片段/音量/3D）；不阻塞解码线程以外的地方，很快返回。 */
+    fun update(spec: SpatialSpec, masterGainDb: Float = 0f) {
+        synchronized(nativeLock) {
+            try { audio?.setTimeline(spec, masterGainDb) } catch (t: Throwable) { }
+        }
+    }
+
+    fun pause() {
+        synchronized(nativeLock) { try { audio?.pause() } catch (t: Throwable) { } }
+    }
+
+    fun resume(): Boolean {
+        synchronized(nativeLock) {
+            return try { audio?.start() == true } catch (t: Throwable) { false }
+        }
+    }
+
     fun stop() {
-        try { audio?.stop() } catch (t: Throwable) { }
+        synchronized(nativeLock) { try { audio?.stop() } catch (t: Throwable) { } }
     }
 
-    @Synchronized
     fun release() {
-        try { audio?.close() } catch (t: Throwable) { }
-        audio = null
-        loadedFor = null
+        synchronized(nativeLock) {
+            try { audio?.close() } catch (t: Throwable) { }
+            audio = null
+            loadedFor = null
+        }
+    }
+
+    fun isPlaying(): Boolean {
+        synchronized(nativeLock) {
+            return try { audio?.isPlaying() == true } catch (t: Throwable) { false }
+        }
+    }
+
+    fun positionMs(): Long {
+        synchronized(nativeLock) {
+            return try { audio?.positionMs() ?: 0L } catch (t: Throwable) { 0L }
+        }
     }
 }

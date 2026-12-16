@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import io.github.wwlgter.xingbian.R
 import io.github.wwlgter.xingbian.core.Hrtf
 import io.github.wwlgter.xingbian.engine.SpatialSpec
+import kotlinx.coroutines.delay
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -89,6 +90,18 @@ fun SpatialEditor(
     // 实时播放时，改参数立刻生效
     LaunchedEffect(spec) {
         if (playState == 2) Realtime.update(spec, 0f)
+    }
+
+    // 整段播完自动回到「试听」状态（fallback 的 Preview 自己会在结束时置 0）
+    LaunchedEffect(playState) {
+        if (playState == 2) {
+            var started = false
+            while (playState == 2) {
+                if (Realtime.isPlaying()) started = true
+                else if (started) { playState = 0; break }
+                delay(150)
+            }
+        }
     }
 
     fun update(block: (SpatialSpec) -> Unit) {

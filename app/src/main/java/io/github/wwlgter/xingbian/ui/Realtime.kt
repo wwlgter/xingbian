@@ -87,6 +87,10 @@ object Realtime {
         }
     }
 
+    fun seek(ms: Long) {
+        synchronized(nativeLock) { try { audio?.seek(ms) } catch (t: Throwable) { } }
+    }
+
     fun pause() {
         synchronized(nativeLock) { try { audio?.pause() } catch (t: Throwable) { } }
     }

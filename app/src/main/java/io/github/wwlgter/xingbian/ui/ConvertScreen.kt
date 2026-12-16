@@ -133,7 +133,8 @@ fun ConvertScreen(
                         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
                             Text("总时长 ${fmtDuration(dur)}", style = T11)
                             Spacer(Modifier.weight(1f))
-                            Text("预计输出 约 ${size(estimateBytes(compatible, preset))}", style = T11)
+                            val est = estimateBytes(compatible, preset)
+                            if (est > 0) Text("预计输出 约 ${size(est)}", style = T11)
                         }
                     }
                 }
@@ -153,15 +154,16 @@ fun ConvertScreen(
                     IconTile(presetIcon(preset.mode), 38)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("输出格式", style = T11)
+                        Text("输出预设", style = T11)
                         Spacer(Modifier.height(2.dp))
                         Text(preset.name, style = T15)
+                        Text(preset.desc, style = T11, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     AppIcon(R.drawable.ic_chevron_right, null, tint = TextLow, size = 18.dp)
                 }
             }
 
-            if (preset.mode == Spec.Mode.AUDIO) {
+            if (preset.mode == Spec.Mode.AUDIO && preset.id != "audio-best") {
                 SurfaceCard(
                     modifier = Modifier.padding(bottom = 8.dp),
                     onClick = { if (!busy) onOpenSpatial() }
@@ -314,16 +316,25 @@ private fun describeSteps(preset: Presets.Preset, spatial: SpatialSpec?): List<S
     val out = ArrayList<String>(6)
     when (preset.mode) {
         Spec.Mode.AUDIO -> {
+            if (preset.id == "audio-best") {
+                out.add("能直接提取就流复制，不重编码；否则无损转 FLAC")
+                out.add("保留元数据与封面（格式支持时）")
+                out.add("不降噪、不改声道/采样率、不归一响度")
+                return out
+            }
             if (spec.sampleRate == 0) out.add("采样率跟源保持一致")
             if (spec.denoise) out.add("压掉底噪")
             if (spec.loudnorm) out.add("音量统一到 ${spec.targetLufs} LUFS")
             if (spec.channels == 1) out.add("转成单声道")
             if (spec.channels == 2) out.add("转成立体声")
+            if ("copy".equals(spec.audioCodec)) out.add("直接提取音频流，不重编码")
             if (spatial != null) {
                 val n = spatial.taps.count { it.enabled }
-                out.add("3D 双耳渲染 · $n 条声轨")
+                out.add("3D 双耳渲染 · $n 条声轨（需耳机）")
                 if (spatial.rotationDegPerSec > 0) out.add("整体顺时针旋转")
                 if (spatial.rotationDegPerSec < 0) out.add("整体逆时针旋转")
+            } else if (spec.spatial != null) {
+                out.add("预设自带双耳 HRTF 环绕（需耳机）")
             }
             if (spec.bassDb != 0) out.add("低频 ${if (spec.bassDb > 0) "+" else ""}${spec.bassDb} dB")
             if (spec.trebleDb != 0) out.add("高频 ${if (spec.trebleDb > 0) "+" else ""}${spec.trebleDb} dB")
@@ -356,7 +367,10 @@ private fun codecLabel(codec: String?): String = when (codec) {
     "aac" -> "AAC"
     "flac" -> "FLAC"
     "libopus" -> "Opus"
-    "pcm_s16le" -> "WAV"
+    "pcm_s16le" -> "WAV 16bit"
+    "pcm_s24le" -> "WAV 24bit"
+    "pcm_s32le" -> "WAV 32bit"
+    "copy" -> "原样"
     "libx264" -> "H.264"
     "libx265" -> "H.265"
     "libvpx-vp9" -> "VP9"

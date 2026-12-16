@@ -121,10 +121,9 @@ fun SpatialEditor(
         }
 
         Box(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(272.dp)
-                .clip(RoundedCornerShape(20.dp)).background(Surface)
+            Modifier.fillMaxWidth().padding(horizontal = 6.dp).height(286.dp)
         ) {
-            SpatialField(
+            SpatialScene(
                 spec = spec,
                 selected = safeSel,
                 playing = playing,
@@ -140,12 +139,12 @@ fun SpatialEditor(
                 },
                 modifier = Modifier.fillMaxSize()
             )
-            Text(
-                "拖光点：左右方向 · 上下高低",
-                style = T11.copy(color = TextLow),
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)
-            )
         }
+        Text(
+            "按住光点拖：左右方向 · 上下高低；空白处拖：转视角；双指：缩放",
+            style = T11.copy(color = TextLow),
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
+        )
 
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())

@@ -6,6 +6,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -32,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.ReturnCode
 import io.github.wwlgter.xingbian.core.Fs
@@ -308,11 +311,38 @@ fun AudioEditor(
         if (selClipObj == null) return
         err = ""
         val c = selClipObj
-        val copy = TClip(c.srcStart, c.srcEnd, c.at + c.len)
         val tr = project.tracks[selTrack]
-        val clips = tr.clips.toMutableList().also { it.add(selClip + 1, copy) }
+        // 放到本轨最后，绝不压住下一段（以前放 at+len，拆完片段后正好叠在下一段上，看起来「没变化」）
+        val endAt = tr.clips.maxOfOrNull { it.at + it.len } ?: 0.0
+        val copy = TClip(c.srcStart, c.srcEnd, maxOf(endAt, c.at + c.len))
+        val clips = (tr.clips + copy).sortedBy { it.at }
         commit(project.copy(tracks = project.tracks.toMutableList().also { it[selTrack] = tr.copy(clips = clips) }))
-        selClip += 1
+        selClip = clips.indexOf(copy).coerceAtLeast(0)
+    }
+
+    /** 整条声轨复制一份，排到原声轨后面，自动选中新声轨。 */
+    fun duplicateTrack() {
+        val tr = selTrackObj ?: return
+        if (project.tracks.size >= MAX_TRACKS) { err = "声轨太多了，最多 $MAX_TRACKS 条"; return }
+        err = ""
+        val copy = tr
+        val tracks = project.tracks.toMutableList().also { it.add(selTrack + 1, copy) }
+        commit(project.copy(tracks = tracks))
+        selTrack += 1
+        selClip = -1
+    }
+
+    /** 拖动结束后把音轨里的片段按时间排好，并把选中索引跟到被拖的片段上。 */
+    fun finishClipDrag(ti: Int, ci: Int) {
+        val tr = project.tracks.getOrNull(ti) ?: return
+        val moved = tr.clips.getOrNull(ci) ?: return
+        val sorted = tr.clips.sortedBy { it.at }
+        val newIdx = sorted.indexOf(moved)
+        if (sorted != tr.clips) {
+            project = project.copy(tracks = project.tracks.toMutableList().also { it[ti] = tr.copy(clips = sorted) })
+        }
+        if (selTrack == ti) selClip = newIdx
+        endEdit()
     }
 
     fun addTrack() {
@@ -338,8 +368,8 @@ fun AudioEditor(
 
     fun buildSpec(outPath: String): Spec {
         val s = Spec.audio(path, outPath)
-        s.audioCodec = when (fmt) { 0 -> "aac"; 1 -> "libmp3lame"; 2 -> "flac"; else -> "pcm_s16le" }
-        if (fmt == 0 || fmt == 1) s.bitrateKbps = 192
+        s.audioCodec = when (fmt) { 0 -> "aac"; 1 -> "libmp3lame"; 2 -> "flac"; else -> "pcm_s24le" }
+        s.bitrateKbps = when (fmt) { 0 -> 256; 1 -> 320; else -> 0 }
         s.spatial = project.toSpatial()
         s.hrtfDir = Hrtf.dir(ctx)
         s.gainDb = project.gainDb
@@ -484,31 +514,44 @@ fun AudioEditor(
                     }
                 }
 
-                // 时间轴
-                Box(Modifier.weight(1f).fillMaxWidth().horizontalScroll(hScroll)) {
-                    val contentW = (max(total, 1.0) * pps).toFloat()
-                    val rowH = 64
-                    val contentH = 24 + project.tracks.size * rowH
-                    Box(Modifier.width(contentW.dp).height(contentH.dp)) {
-                        Column {
-                            Ruler(total, pps) { t ->
-                                playhead = t.coerceIn(0.0, max(total, 0.0))
-                            }
+                // 时间轴：左边固定轨头（轨号 + 声道），右边横向滚动
+                val vScroll = rememberScrollState()
+                Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(vScroll)) {
+                    Row(Modifier.fillMaxWidth()) {
+                        Column(Modifier.width(66.dp)) {
+                            Spacer(Modifier.height(24.dp))
                             project.tracks.forEachIndexed { ti, tr ->
-                                TrackRow(
-                                    ti, tr, total, pps, duration, peaks, snapPoints, selTrack, selClip,
-                                    onSelect = { ci -> selTrack = ti; selClip = ci },
-                                    onDragStart = { beginEdit() },
-                                    onClipDrag = { ci, nc -> updateClip(ti, ci, { nc }) },
-                                    onDragEnd = { endEdit() }
+                                TrackHeader(ti, tr, ti == selTrack) {
+                                    selTrack = ti; selClip = -1
+                                }
+                            }
+                        }
+                        Box(Modifier.weight(1f).horizontalScroll(hScroll)) {
+                            val contentW = (max(total, 1.0) * pps).toFloat()
+                            val rowH = 64
+                            val contentH = 24 + project.tracks.size * rowH
+                            Box(Modifier.width(contentW.dp).height(contentH.dp)) {
+                                Column {
+                                    Ruler(total, pps) { t ->
+                                        playhead = t.coerceIn(0.0, max(total, 0.0))
+                                    }
+                                    project.tracks.forEachIndexed { ti, tr ->
+                                        TrackRow(
+                                            ti, tr, total, pps, duration, peaks, snapPoints, selTrack, selClip,
+                                            onSelect = { ci -> selTrack = ti; selClip = ci },
+                                            onDragStart = { beginEdit() },
+                                            onClipDrag = { ci, nc -> updateClip(ti, ci, { nc }) },
+                                            onDragEnd = { ci -> finishClipDrag(ti, ci) }
+                                        )
+                                    }
+                                }
+                                // 播放头
+                                Box(
+                                    Modifier.offset(x = (playhead * pps).toFloat().dp).width(2.dp).fillMaxHeight()
+                                        .background(Accent)
                                 )
                             }
                         }
-                        // 播放头
-                        Box(
-                            Modifier.offset(x = (playhead * pps).toFloat().dp).width(2.dp).fillMaxHeight()
-                                .background(Accent)
-                        )
                     }
                 }
 
@@ -539,6 +582,9 @@ fun AudioEditor(
                             }
                         }
                         ToolBtn("加声轨", R.drawable.ic_plus) { addTrack() }
+                        if (selTrackObj != null) {
+                            ToolBtn("复制声轨", R.drawable.ic_copy) { duplicateTrack() }
+                        }
                         ToolBtn("3D", R.drawable.ic_rotate_3d) { showSpatial = true }
                         ToolBtn(if (showFx) "收起效果" else "效果", R.drawable.ic_sliders_horizontal) { showFx = !showFx }
                     }
@@ -685,6 +731,40 @@ private fun Ruler(total: Double, pps: Float, onSeek: (Double) -> Unit) {
 }
 
 @Composable
+private fun TrackHeader(ti: Int, track: TTrack, selected: Boolean, onClick: () -> Unit) {
+    val colors = LocalXingColors.current
+    Column(
+        Modifier.height(64.dp).fillMaxWidth()
+            .padding(end = 4.dp, top = 2.dp, bottom = 2.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) colors.surface2 else colors.surface.copy(alpha = 0.4f))
+            .border(1.dp, if (selected) colors.accent.copy(alpha = 0.5f) else colors.line.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp),
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(
+            "轨 ${ti + 1}",
+            style = T13.copy(
+                fontWeight = FontWeight.SemiBold,
+                color = if (selected) colors.accent else colors.textHi
+            )
+        )
+        Text(
+            when (track.channel) {
+                SpatialSpec.Channel.LEFT -> "左声道"
+                SpatialSpec.Channel.RIGHT -> "右声道"
+                else -> "立体声"
+            },
+            style = T11.copy(color = colors.textMid)
+        )
+        if (!track.enabled) {
+            Text("已静音", style = T11.copy(color = colors.bad, fontSize = 10.sp))
+        }
+    }
+}
+
+@Composable
 private fun TrackRow(
     ti: Int, track: TTrack, total: Double, pps: Float, duration: Double, peaks: FloatArray?,
     snapPoints: List<Double>,
@@ -692,7 +772,7 @@ private fun TrackRow(
     onSelect: (Int) -> Unit,
     onDragStart: () -> Unit,
     onClipDrag: (Int, TClip) -> Unit,
-    onDragEnd: () -> Unit
+    onDragEnd: (Int) -> Unit
 ) {
     val colors = LocalXingColors.current
     Box(
@@ -708,13 +788,19 @@ private fun TrackRow(
                 .clickable { onSelect(-1) }
         )
         track.clips.forEachIndexed { ci, c ->
+            val others = track.clips.mapIndexedNotNull { j, x ->
+                if (j == ci) null else (x.at to (x.at + x.len))
+            }
             ClipBox(
-                c, selected = ti == selTrack && ci == selClip,
+                clip = c,
+                label = "${ti + 1}-${ci + 1}",
+                selected = ti == selTrack && ci == selClip,
                 pps = pps, duration = duration, peaks = peaks, snapPoints = snapPoints,
+                otherClips = others,
                 onSelect = { onSelect(ci) },
                 onDragStart = onDragStart,
                 onDrag = { nc -> onClipDrag(ci, nc) },
-                onDragEnd = onDragEnd,
+                onDragEnd = { onDragEnd(ci) },
                 modifier = Modifier.offset(x = (c.at * pps).toFloat().dp).width(max(6.0, c.len * pps).toFloat().dp)
             )
         }
@@ -731,14 +817,36 @@ private fun snapTo(v: Double, points: List<Double>, tol: Double): Double {
     return best
 }
 
+/** 同轨不允许重叠：在别的片段之间找离 want 最近的空位放下 len 长的片段。 */
+private fun freeAt(others: List<Pair<Double, Double>>, len: Double, want: Double): Double {
+    val sorted = others.sortedBy { it.first }
+    var cursor = 0.0
+    val gaps = ArrayList<Pair<Double, Double>>()
+    for ((s, e) in sorted) {
+        if (s > cursor + 1e-6) gaps.add(cursor to s)
+        if (e > cursor) cursor = e
+    }
+    var best = want.coerceAtLeast(cursor)
+    var bestD = abs(best - want)
+    for ((gs, ge) in gaps) {
+        if (ge - gs + 1e-6 < len) continue
+        val cand = want.coerceIn(gs, ge - len)
+        val d = abs(cand - want)
+        if (d < bestD) { best = cand; bestD = d }
+    }
+    return best.coerceAtLeast(0.0)
+}
+
 @Composable
 private fun ClipBox(
     clip: TClip,
+    label: String,
     selected: Boolean,
     pps: Float,
     duration: Double,
     peaks: FloatArray?,
     snapPoints: List<Double>,
+    otherClips: List<Pair<Double, Double>>,
     onSelect: () -> Unit,
     onDragStart: () -> Unit,
     onDrag: (TClip) -> Unit,
@@ -749,6 +857,7 @@ private fun ClipBox(
     val view = LocalView.current
     val latestClip by rememberUpdatedState(clip)
     val latestSnap by rememberUpdatedState(snapPoints)
+    val latestOthers by rememberUpdatedState(otherClips)
     val latestSelect by rememberUpdatedState(onSelect)
     val latestDragStart by rememberUpdatedState(onDragStart)
     val latestDrag by rememberUpdatedState(onDrag)
@@ -761,72 +870,95 @@ private fun ClipBox(
             .clip(RoundedCornerShape(8.dp))
             .background(if (selected) colors.accent.copy(alpha = 0.16f) else colors.surface2)
             .border(if (selected) 2.dp else 1.dp, if (selected) colors.accent else colors.line, RoundedCornerShape(8.dp))
-            .pointerInput(pps) { detectTapGestures { latestSelect() } }
             .pointerInput(pps, duration) {
-                var mode = 0 // 1=左边裁剪 2=右边裁剪 3=移动
-                var base = latestClip
-                var accum = 0f
-                detectDragGestures(
-                    onDragStart = { pos ->
-                        base = latestClip
-                        accum = 0f
-                        val edge = 20.dp.toPx()
-                        mode = when {
-                            pos.x <= edge -> 1
-                            pos.x >= size.width - edge -> 2
-                            else -> 3
-                        }
-                        latestDragStart()
-                        Haptics.light(view)
-                    },
-                    onDrag = { change, amount ->
-                        change.consume()
-                        accum += amount.x
-                        val d = (accum / (pps * density)).toDouble()
-                        val c = base
-                        val tol = (8f / (pps * density)).toDouble()
-                        // 拖动时别吸附到自己原来的边
-                        val pts = latestSnap.filter {
-                            abs(it - c.at) > 1e-3 && abs(it - (c.at + c.len)) > 1e-3
-                        }
-                        val nc = when (mode) {
-                            1 -> {
-                                // 拖左边：片段起点跟着动，源起点也动，右边不动
-                                var dd = d
-                                dd = dd.coerceAtLeast(-min(c.at, c.srcStart))
-                                dd = dd.coerceAtMost(c.len - 0.1)
-                                val snappedAt = snapTo(c.at + dd, pts, tol)
-                                dd += (snappedAt - (c.at + dd))
-                                dd = dd.coerceAtLeast(-min(c.at, c.srcStart))
-                                dd = dd.coerceAtMost(c.len - 0.1)
-                                TClip(c.srcStart + dd, c.srcEnd, (c.at + dd).coerceAtLeast(0.0))
-                            }
-                            2 -> {
-                                // 拖右边：只改源终点
-                                var end = (c.srcEnd + d).coerceIn(c.srcStart + 0.1, max(duration, c.srcStart + 0.1))
-                                val snappedEnd = snapTo(c.at + (end - c.srcStart), pts, tol) - c.at
-                                end = (c.srcStart + snappedEnd).coerceIn(c.srcStart + 0.1, max(duration, c.srcStart + 0.1))
-                                TClip(c.srcStart, end, c.at)
-                            }
-                            else -> {
-                                val raw = (c.at + d).coerceAtLeast(0.0)
-                                val ls = snapTo(raw, pts, tol)
-                                val rs = snapTo(raw + c.len, pts, tol) - c.len
-                                val dl = abs(ls - raw)
-                                val dr = abs(rs - raw)
-                                val at = when {
-                                    dl <= tol && dl <= dr -> ls
-                                    dr <= tol -> rs
-                                    else -> raw
+                val boxWidth = size.width
+                val slop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val downPos = down.position
+                    val pointerId = down.id
+                    var dragging = false
+                    var mode = 0 // 1=左边裁剪 2=右边裁剪 3=移动
+                    var base = latestClip
+                    var others: List<Pair<Double, Double>> = latestOthers
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                        if (!change.pressed) break
+                        val dx = change.position.x - downPos.x
+                        val dy = change.position.y - downPos.y
+                        if (!dragging) {
+                            if (abs(dx) > slop || abs(dy) > slop) {
+                                dragging = true
+                                base = latestClip
+                                others = latestOthers
+                                val edge = 20.dp.toPx()
+                                mode = when {
+                                    downPos.x <= edge -> 1
+                                    downPos.x >= boxWidth - edge -> 2
+                                    else -> 3
                                 }
-                                TClip(c.srcStart, c.srcEnd, at.coerceAtLeast(0.0))
+                                latestDragStart()
+                                Haptics.light(view)
                             }
                         }
-                        latestDrag(nc)
-                    },
-                    onDragEnd = { latestDragEnd(); Haptics.medium(view) },
-                    onDragCancel = { latestDragEnd() }
-                )
+                        if (dragging) {
+                            change.consume()
+                            val d = (dx / (pps * density)).toDouble()
+                            val c = base
+                            val tol = (8f / (pps * density)).toDouble()
+                            val pts = latestSnap.filter {
+                                abs(it - c.at) > 1e-3 && abs(it - (c.at + c.len)) > 1e-3
+                            }
+                            val nc = when (mode) {
+                                1 -> {
+                                    // 拖左边：片段起点和源起点一起动，不能压到前一段或源头
+                                    val leftLimit = others.filter { it.second <= c.at + 1e-6 }
+                                        .maxOfOrNull { it.second } ?: 0.0
+                                    val minD = maxOf(-c.srcStart, leftLimit - c.at)
+                                    var dd = d.coerceAtLeast(minD).coerceAtMost(c.len - 0.1)
+                                    val snappedAt = snapTo(c.at + dd, pts, tol)
+                                    dd += snappedAt - (c.at + dd)
+                                    dd = dd.coerceAtLeast(minD).coerceAtMost(c.len - 0.1)
+                                    TClip(c.srcStart + dd, c.srcEnd, (c.at + dd).coerceAtLeast(0.0))
+                                }
+                                2 -> {
+                                    // 拖右边：只改源终点，不能压到后一段或超出源长度
+                                    val rightLimit = others.filter { it.first >= c.at + c.len - 1e-6 }
+                                        .minOfOrNull { it.first }
+                                    val lower = c.srcStart + 0.1
+                                    val upperRaw = if (rightLimit != null)
+                                        c.srcStart + (rightLimit - c.at) else max(duration, lower)
+                                    val upper = maxOf(lower, min(upperRaw, max(duration, lower)))
+                                    var end = (c.srcEnd + d).coerceIn(lower, upper)
+                                    val snappedEdge = snapTo(c.at + (end - c.srcStart), pts, tol)
+                                    end = (c.srcStart + (snappedEdge - c.at)).coerceIn(lower, upper)
+                                    TClip(c.srcStart, end, c.at)
+                                }
+                                else -> {
+                                    val raw = (c.at + d).coerceAtLeast(0.0)
+                                    val ls = snapTo(raw, pts, tol)
+                                    val rs = snapTo(raw + c.len, pts, tol) - c.len
+                                    val dl = abs(ls - raw)
+                                    val dr = abs(rs - raw)
+                                    val snapped = when {
+                                        dl <= tol && dl <= dr -> ls
+                                        dr <= tol -> rs
+                                        else -> raw
+                                    }
+                                    TClip(c.srcStart, c.srcEnd, freeAt(others, c.len, snapped.coerceAtLeast(0.0)))
+                                }
+                            }
+                            latestDrag(nc)
+                        }
+                    }
+                    if (dragging) {
+                        latestDragEnd()
+                        Haptics.medium(view)
+                    } else {
+                        latestSelect()
+                    }
+                }
             }
     ) {
         val waveColor = if (selected) colors.accent else colors.accent.copy(alpha = 0.8f)
@@ -852,6 +984,12 @@ private fun ClipBox(
             }
             drawLine(waveColor.copy(alpha = 0.25f), Offset(0f, cy), Offset(w, cy), strokeWidth = 2f)
         }
+        Text(
+            label,
+            style = T11.copy(fontSize = 10.sp, color = if (selected) colors.accent else colors.textMid),
+            maxLines = 1,
+            modifier = Modifier.align(Alignment.TopStart).padding(start = 14.dp, top = 1.dp)
+        )
         if (selected) {
             Box(
                 Modifier.align(Alignment.CenterStart).width(9.dp).fillMaxHeight()

@@ -7,6 +7,7 @@ import io.github.wwlgter.xingbian.core.Queue
 import io.github.wwlgter.xingbian.core.Task
 import io.github.wwlgter.xingbian.core.Hrtf
 import io.github.wwlgter.xingbian.engine.Presets
+import io.github.wwlgter.xingbian.engine.Probe
 import io.github.wwlgter.xingbian.engine.SpatialSpec
 import io.github.wwlgter.xingbian.engine.Spec
 import io.github.wwlgter.xingbian.model.Item
@@ -56,22 +57,53 @@ fun buildTasks(ctx: Context, items: List<Item>, preset: Presets.Preset, spatial:
     val valid = items.filter { accepts(preset, it) }
     if (valid.isEmpty()) return Pair(emptyList(), "这些文件不适用于「${preset.name}」")
     val sp = spatial?.takeIf { it.hasEnabledTaps() }
-    val hrtfDir = if (sp != null && preset.mode == Spec.Mode.AUDIO) Hrtf.dir(ctx) else null
+    val isBest = preset.id == "audio-best"
 
     val out = ArrayList<Task>()
     val seq = System.currentTimeMillis()
     valid.forEachIndexed { i, it ->
         val spec = specFor(preset.mode, it.path())
         preset.apply(spec)
-        if (sp != null && spec.mode == Spec.Mode.AUDIO) {
-            spec.spatial = sp.copy()
-            spec.hrtfDir = hrtfDir
+        var ext = outExt(spec)
+
+        if (isBest) {
+            // 「最高音质（原样提取）」：按源音频编码决定「直接流复制」还是「无损转 FLAC」
+            val info = Probe.probeInfo(Probe.rawInputFor(ctx, it) ?: it.path())
+            if (info != null) spec.info = info
+            val codec = info?.audioCodec?.lowercase() ?: ""
+            val copyExt = when (codec) {
+                "aac", "alac" -> ".m4a"
+                "mp3" -> ".mp3"
+                "flac" -> ".flac"
+                "opus" -> ".opus"
+                "vorbis" -> ".ogg"
+                "pcm_s16le", "pcm_s24le", "pcm_s32le" -> ".wav"
+                else -> null
+            }
+            if (copyExt != null) {
+                spec.audioCodec = "copy"
+                ext = copyExt
+            } else {
+                // 容器/编码不兼容或冷门编码：解码后无损存 FLAC，不二次有损压缩
+                spec.audioCodec = "flac"
+                ext = ".flac"
+                spec.bitrateKbps = 0
+            }
+            spec.spatial = null
+            spec.hrtfDir = null
+        } else {
+            if (sp != null && spec.mode == Spec.Mode.AUDIO) {
+                spec.spatial = sp.copy()
+            }
+            if (spec.mode == Spec.Mode.AUDIO && spec.spatial != null) {
+                spec.hrtfDir = Hrtf.dir(ctx)
+            }
         }
         spec.threads = prefs.threads()
         spec.stripMetadata = prefs.stripMeta()
 
         val name = prefs.str(Prefs.K_PREFIX, "") + it.baseName() +
-                prefs.str(Prefs.K_SUFFIX, "") + outExt(spec)
+                prefs.str(Prefs.K_SUFFIX, "") + ext
         val file: File = Fs.unique(dir, name, prefs.b(Prefs.K_OVERWRITE, false))
         spec.input = it.path()
         spec.output = file.absolutePath

@@ -211,28 +211,36 @@ public final class Queue {
             if (!outDir.exists() && !outDir.mkdirs()) throw new IllegalStateException("输出目录建不了：" + outDir);
 
             if (t.item.file == null && t.item.uri != null) {
-                // SAF 文档：先落到缓存，让 ffmpeg 处理本地文件（比管道稳，大文件也不怕）
-                File tmp = new File(ctx.getCacheDir(), "in_" + t.id + "_" + safeName(t.item.name));
-                t.note = "读取源文件";
-                notifyChanged(t);
-                final AtomicBoolean cancelled = new AtomicBoolean(false);
-                Fs.copyUri(ctx, t.item.uri, tmp, new Prober.Progress() {
-                    public void onPercent(int p) {
-                        t.percent = p / 3;
-                        t.note = "读取源文件 " + p + "%";
-                        notifyChanged(t);
-                    }
-                }, new Fs.BooleanSupplier() {
-                    public boolean get() { return cancelled.get() || stopRequested; }
-                });
-                t.spec.input = tmp.getAbsolutePath();
-                runFfmpeg(t, started);
-                //noinspection ResultOfMethodCallIgnored
-                tmp.delete();
+                // SAF 文档：ffmpeg-kit 支持直接读 content://（saf:... 参数），
+                // 不用再整份复制到缓存 —— 大视频少一道读写，启动也快。
+                String saf = io.github.wwlgter.xingbian.engine.Probe.rawInputFor(ctx, t.item);
+                if (saf != null) {
+                    t.spec.input = saf;
+                    runFfmpeg(t, started, 0);
+                } else {
+                    // 极少数设备/URI 拿不到 saf 参数时退回拷贝
+                    File tmp = new File(ctx.getCacheDir(), "in_" + t.id + "_" + safeName(t.item.name));
+                    t.note = "读取源文件";
+                    notifyChanged(t);
+                    final AtomicBoolean cancelled = new AtomicBoolean(false);
+                    Fs.copyUri(ctx, t.item.uri, tmp, new Prober.Progress() {
+                        public void onPercent(int p) {
+                            t.percent = p / 5; // 读取阶段占 0–19%
+                            t.note = "读取源文件 " + p + "%";
+                            notifyChanged(t);
+                        }
+                    }, new Fs.BooleanSupplier() {
+                        public boolean get() { return cancelled.get() || stopRequested; }
+                    });
+                    t.spec.input = tmp.getAbsolutePath();
+                    runFfmpeg(t, started, 20);
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                }
             } else {
                 if (!t.item.exists()) throw new IllegalStateException("源文件不存在");
                 t.spec.input = t.item.file.getAbsolutePath();
-                runFfmpeg(t, started);
+                runFfmpeg(t, started, 0);
             }
         } catch (Throwable e) {
             if (t.state != Task.State.CANCELLED) {
@@ -245,9 +253,10 @@ public final class Queue {
         }
     }
 
-    private void runFfmpeg(final Task t, final long started) {
+    private void runFfmpeg(final Task t, final long started, final int basePercent) {
         t.note = "转换中";
         notifyChanged(t);
+        final int base = Math.max(0, Math.min(90, basePercent));
 
         final String[] args = FfmpegArgs.build(t.spec);
         final AtomicLong lastTick = new AtomicLong(0);
@@ -263,6 +272,7 @@ public final class Queue {
                             t.percent = 100;
                             t.outSize = t.outFile.exists() ? t.outFile.length() : 0;
                             t.note = "完成";
+                            t.outInfo = describeOutput(t);
                             Fs.scan(ctx, t.outFile);
                             afterDone(t);
                         } else {
@@ -288,8 +298,9 @@ public final class Queue {
                         double time = s.getTime(); // 已处理的输出时长（毫秒）
                         double dur = t.item.meta != null ? t.item.meta.duration * 1000 : 0;
                         if (dur > 0) {
-                            int p = (int) Math.min(99, time * 100 / dur);
-                            t.percent = Math.max(t.percent, p);
+                            // 把已处理时长映射到 base..99，避免读取阶段占的百分比把进度顶飞
+                            int p = base + (int) ((99 - base) * Math.min(1.0, time / dur));
+                            t.percent = Math.max(t.percent, Math.min(99, p));
                         }
                         t.speed = s.getSpeed();
                         t.elapsedMs = now - started;
@@ -311,6 +322,28 @@ public final class Queue {
             t.error = "转换超时或无响应";
             cleanupPartial(t);
             notifyChanged(t);
+        }
+    }
+
+    /** 转换完成后探测输出文件，给用户看「实际输出了什么」。 */
+    private String describeOutput(Task t) {
+        try {
+            if (!t.outFile.isFile) return "";
+            io.github.wwlgter.xingbian.engine.MediaInfo oi =
+                    io.github.wwlgter.xingbian.engine.Probe.probeInfo(t.outFile.getAbsolutePath());
+            if (oi == null || !oi.hasAudio) return "";
+            StringBuilder sb = new StringBuilder();
+            sb.append("音频 ").append(oi.audioCodec == null ? "?" : oi.audioCodec.toUpperCase());
+            sb.append(" · ").append(oi.sampleRate).append("Hz");
+            sb.append(" · ").append(oi.channels).append("声道");
+            if (oi.audioBitRate > 0) sb.append(" · ").append(Math.round(oi.audioBitRate / 1000.0)).append("kbps");
+            if (oi.audioBitsPerSample > 0) sb.append(" · ").append(oi.audioBitsPerSample).append("bit");
+            boolean copy = "copy".equals(t.spec.audioCodec)
+                    || ("copy".equals(t.spec.videoCodec) && t.spec.mode == io.github.wwlgter.xingbian.engine.Spec.Mode.REMUX);
+            if (copy) sb.append(" · 流复制，未重编码");
+            return sb.toString();
+        } catch (Throwable e) {
+            return "";
         }
     }
 

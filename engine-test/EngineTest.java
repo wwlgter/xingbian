@@ -65,6 +65,10 @@ public class EngineTest {
         videoTrimFeatures();
 
         System.out.println();
+        System.out.println("=== 7b. 音质：复制/无损/无处理/元数据/HRTF 环绕 ===");
+        qualityFeatures();
+
+        System.out.println();
         System.out.println("=== 8. 时间轴片段（真实 ffmpeg）===");
         timelineFeatures();
 
@@ -297,6 +301,13 @@ public class EngineTest {
         return r.out.trim();
     }
 
+    /** 解码成 PCM（s32le）后的 md5，用来证明无损转码逐样本一致。 */
+    static String pcmMd5(String path) throws Exception {
+        Run r = ffmpegRaw("-hide_banner", "-loglevel", "error", "-i", path, "-map", "0:a:0", "-c:a", "pcm_s32le", "-f", "md5", "-");
+        if (r.rc != 0) throw new AssertionError("pcm md5 失败 " + tail(r.err, 200));
+        return r.out.trim();
+    }
+
     static String streamTypes(String path) throws Exception {
         Run r = exec(Arrays.asList(FFPROBE, "-v", "error", "-show_entries", "stream=codec_type,codec_name",
                 "-of", "csv=p=0", path));
@@ -364,17 +375,17 @@ public class EngineTest {
     // 1. Preset × 素材
     // ---------------------------------------------------------------
     static void presetMatrix() throws Exception {
-        // ---- asmr-voice：单声道 48k 192k ----
-        t("preset asmr-voice × stereo48_av.mp4", new Body() { public void run() throws Exception {
+        // ---- asmr-voice：保留原声道，256k；显式降噪+响度 ----
+        t("preset asmr-voice × stereo48_av.mp4（保留立体声）", new Body() { public void run() throws Exception {
             String out = o("p_asmr_stereo.mp3");
             Spec s = withInfo(preset("asmr-voice", m("stereo48_av.mp4"), out));
             ffmpeg(s, out);
             nonEmpty(out); decodeClean(out);
             MediaInfo i = probe(out);
-            eq(i.audioCodec, "mp3", "编码"); eq(i.sampleRate, 48000, "采样率"); eq(i.channels, 1, "声道");
+            eq(i.audioCodec, "mp3", "编码"); eq(i.sampleRate, 48000, "采样率"); eq(i.channels, 2, "声道");
             check(i.hasVideo == false, "不该有视频轨");
             near(i.duration, 5.0, 0.3, "时长");
-            near(i.bitrate / 1000.0, 192, 24, "码率");
+            near(i.bitrate / 1000.0, 256, 28, "码率");
         }});
 
         t("preset asmr-voice × audio_only.m4a", new Body() { public void run() throws Exception {
@@ -382,7 +393,7 @@ public class EngineTest {
             Spec s = withInfo(preset("asmr-voice", m("audio_only.m4a"), out));
             ffmpeg(s, out); nonEmpty(out); decodeClean(out);
             MediaInfo i = probe(out);
-            eq(i.audioCodec, "mp3", "编码"); eq(i.sampleRate, 48000, "采样率"); eq(i.channels, 1, "声道");
+            eq(i.audioCodec, "mp3", "编码"); eq(i.sampleRate, 48000, "采样率"); eq(i.channels, 2, "声道");
         }});
 
         t("preset asmr-voice × mono441_av.mp4（采样率跟随源，不降到 48k）", new Body() { public void run() throws Exception {
@@ -393,14 +404,14 @@ public class EngineTest {
             eq(i.sampleRate, 44100, "采样率应跟随源"); eq(i.channels, 1, "声道");
         }});
 
-        // ---- podcast：立体声 44.1k 128k ----
+        // ---- podcast：192k，不处理响度 ----
         t("preset podcast × stereo48_av.mp4", new Body() { public void run() throws Exception {
             String out = o("p_podcast.mp3");
             Spec s = withInfo(preset("podcast", m("stereo48_av.mp4"), out));
             ffmpeg(s, out); nonEmpty(out); decodeClean(out);
             MediaInfo i = probe(out);
             eq(i.audioCodec, "mp3", "编码"); eq(i.sampleRate, 48000, "采样率应跟随源"); eq(i.channels, 2, "声道");
-            near(i.bitrate / 1000.0, 128, 20, "码率");
+            near(i.bitrate / 1000.0, 192, 24, "码率");
         }});
 
         t("preset podcast × audio_only.m4a", new Body() { public void run() throws Exception {
@@ -465,7 +476,7 @@ public class EngineTest {
             Spec s = withInfo(preset("lossless-wav", m("stereo48_av.mp4"), out));
             ffmpeg(s, out); nonEmpty(out); decodeClean(out);
             MediaInfo i = probe(out);
-            eq(i.audioCodec, "pcm_s16le", "编码"); eq(i.sampleRate, 48000, "采样率"); eq(i.channels, 2, "声道");
+            eq(i.audioCodec, "pcm_s24le", "编码"); eq(i.sampleRate, 48000, "采样率"); eq(i.channels, 2, "声道");
         }});
 
         t("preset lossless-wav × surround51.mkv（保持 6 声道）", new Body() { public void run() throws Exception {
@@ -473,7 +484,7 @@ public class EngineTest {
             Spec s = withInfo(preset("lossless-wav", m("surround51.mkv"), out));
             ffmpeg(s, out); nonEmpty(out); decodeClean(out);
             MediaInfo i = probe(out);
-            eq(i.audioCodec, "pcm_s16le", "编码");
+            eq(i.audioCodec, "pcm_s24le", "编码");
             eq(i.channels, 6, "声道");
         }});
 
@@ -574,15 +585,16 @@ public class EngineTest {
         }});
 
         // ---- 11 个预设都在，名字中文、desc 非空 ----
-        t("Presets.all() 至少 11 个且字段齐全", new Body() { public void run() throws Exception {
+        t("Presets.all() 至少 16 个且字段齐全", new Body() { public void run() throws Exception {
             List<Presets.Preset> all = Presets.all();
-            check(all.size() >= 11, "预设数 " + all.size());
+            check(all.size() >= 16, "预设数 " + all.size());
             for (Presets.Preset p : all) {
                 check(p.id != null && p.id.equals(p.id.toLowerCase()) && p.id.matches("[a-z0-9-]+"), "id 应为英文小写：" + p.id);
                 check(p.name != null && p.name.length() > 0, "name 为空：" + p.id);
                 check(p.desc != null && p.desc.length() > 0, "desc 为空：" + p.id);
             }
-            String[] need = {"asmr-voice", "podcast", "music-hifi", "audiobook", "ringtone",
+            String[] need = {"audio-best", "mp3-hq", "aac-hq", "flac-lossless",
+                    "asmr-voice", "asmr-surround", "podcast", "music-hifi", "audiobook", "ringtone",
                     "lossless-wav", "video-mp4-1080p", "video-mp4-720p", "video-copy-remux",
                     "image-jpg", "image-png"};
             for (String id : need) check(Presets.byId(id) != null, "缺预设 " + id);
@@ -1785,6 +1797,87 @@ public class EngineTest {
             } catch (IllegalArgumentException e) {
                 check(e.getMessage().contains("终点"), "错误消息应提到终点：" + e.getMessage());
             }
+        }});
+    }
+
+    /** 音质相关的真实 ffmpeg 测试：最高音质复制、无损转码、无默认处理、元数据/封面、HRTF 环绕响度。 */
+    static void qualityFeatures() throws Exception {
+        t("最高音质：AAC→M4A 流复制，音频包完全一致，元数据与封面保留", new Body() { public void run() throws Exception {
+            String src = o("q_src_cover.m4a");
+            Run mk = ffmpegRaw("-hide_banner", "-nostdin", "-y", "-i", m("stereo48_av.mp4"),
+                    "-i", m("photo_2000x1500.png"), "-map", "0:a:0", "-c:a", "copy",
+                    "-map", "1:v", "-c:v", "copy", "-disposition:v:0", "attached_pic",
+                    "-metadata", "title=源标题", "-metadata", "artist=源歌手", src);
+            if (mk.rc != 0) throw new AssertionError("造样本失败 " + tail(mk.err, 200));
+            String out = o("q_copy_out.m4a");
+            Spec s = Spec.audio(src, out);
+            s.audioCodec = "copy";
+            s.info = probe(src);
+            String args = java.util.Arrays.toString(FfmpegArgs.build(s));
+            check(!args.contains("-af"), "最高音质不应加音频滤镜");
+            ffmpeg(s, out);
+            nonEmpty(out); decodeClean(out);
+            check(packetMd5(src, "0:a:0").equals(packetMd5(out, "0:a:0")), "音频包应完全一致（零重编码）");
+            MediaInfo i = probe(out);
+            eq(i.audioCodec, "aac", "编码"); eq(i.sampleRate, 48000, "采样率"); eq(i.channels, 2, "声道");
+            check(i.hasCover, "应保留封面");
+            String json = ffprobeJson(out);
+            check(json.contains("源标题") && json.contains("源歌手"), "元数据应保留");
+        }});
+
+        t("无损转码：FLAC 与 24bit WAV 解码后逐样本一致", new Body() { public void run() throws Exception {
+            String in = m("stereo48_av.mp4");
+            Spec f = Spec.audio(in, o("q_loss.flac"));
+            f.audioCodec = "flac"; f.info = probe(in);
+            ffmpeg(f, f.output); nonEmpty(f.output); decodeClean(f.output);
+            Spec w = Spec.audio(in, o("q_loss.wav"));
+            w.audioCodec = "pcm_s24le"; w.info = probe(in);
+            ffmpeg(w, w.output); nonEmpty(w.output); decodeClean(w.output);
+            eq(pcmMd5(f.output), pcmMd5(w.output), "解码 PCM md5");
+            MediaInfo fl = probe(f.output);
+            eq(fl.sampleRate, 48000, "采样率"); eq(fl.channels, 2, "声道");
+            MediaInfo wv = probe(w.output);
+            check(wv.audioBitsPerSample >= 24, "WAV 位深应 >= 24，实际 " + wv.audioBitsPerSample);
+        }});
+
+        t("MP3 高音质预设：不加滤镜、320k、保留声道与采样率", new Body() { public void run() throws Exception {
+            String out = o("q_mp3_320.mp3");
+            Spec s = withInfo(preset("mp3-hq", m("stereo48_av.mp4"), out));
+            String args = java.util.Arrays.toString(FfmpegArgs.build(s));
+            check(!args.contains("-af"), "不应有 -af");
+            check(!args.contains("afftdn") && !args.contains("loudnorm") && !args.contains("haas")
+                    && !args.contains("stereowiden") && !args.contains("extrastereo"), "不应有处理滤镜：" + args);
+            ffmpeg(s, out); nonEmpty(out); decodeClean(out);
+            MediaInfo i = probe(out);
+            eq(i.audioCodec, "mp3", "编码"); eq(i.channels, 2, "声道"); eq(i.sampleRate, 48000, "采样率");
+            near(i.bitrate / 1000.0, 320, 30, "码率");
+        }});
+
+        t("播客预设不再自动降噪/响度归一", new Body() { public void run() throws Exception {
+            Spec s = withInfo(preset("podcast", m("stereo48_av.mp4"), o("q_podcast.mp3")));
+            String args = java.util.Arrays.toString(FfmpegArgs.build(s));
+            check(!args.contains("loudnorm") && !args.contains("afftdn") && !args.contains("-af"), "podcast 不应带处理：" + args);
+            ffmpeg(s, s.output);
+        }});
+
+        t("双耳环绕预设：走 HRTF 双耳，响度不明显低于原声（需耳机）", new Body() { public void run() throws Exception {
+            String out = o("q_surround.mp3");
+            Spec s = withInfo(preset("asmr-surround", m("stereo48_av.mp4"), out));
+            s.hrtfDir = hrtfDir();
+            check(s.spatial != null && s.spatial.binaural, "预设应设置双耳 HRTF");
+            ffmpeg(s, out); nonEmpty(out); decodeClean(out);
+            MediaInfo i = probe(out);
+            eq(i.audioCodec, "mp3", "编码"); eq(i.channels, 2, "声道"); eq(i.sampleRate, 48000, "采样率");
+            double inL = lufs(m("stereo48_av.mp4"));
+            double outL = lufs(out);
+            check(outL >= inL - 1.5, "环绕输出不应比原声小超过 1.5 LU（原 " + inL + "，输出 " + outL + "）");
+        }});
+
+        t("最高音质预设配置：copy + 不处理", new Body() { public void run() throws Exception {
+            Spec s = preset("audio-best", m("stereo48_av.mp4"), o("q_best.m4a"));
+            eq(s.audioCodec, "copy", "audioCodec");
+            eq(s.bitrateKbps, 0, "码率"); eq(s.sampleRate, 0, "采样率"); eq(s.channels, 0, "声道");
+            check(!s.denoise && !s.loudnorm && s.surround == 0 && s.tempo == 1.0 && s.gainDb == 0, "不应有处理");
         }});
     }
 

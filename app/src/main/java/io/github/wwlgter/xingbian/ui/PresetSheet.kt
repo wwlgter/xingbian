@@ -21,9 +21,14 @@ import androidx.compose.ui.unit.sp
 import io.github.wwlgter.xingbian.engine.Presets
 
 private val GROUPS = listOf(
-    Triple("音频", "日常最常用", listOf(
-        "asmr-voice", "asmr-surround", "asmr-wide", "asmr-binaural",
-        "podcast", "music-hifi", "audiobook", "ringtone", "lossless-wav"
+    Triple("原样 / 无损（推荐）", "复制或无损压缩，不改声音", listOf(
+        "audio-best", "flac-lossless", "lossless-wav"
+    )),
+    Triple("高音质有损", "不额外处理，保留声道和采样率", listOf(
+        "mp3-hq", "aac-hq", "podcast", "music-hifi"
+    )),
+    Triple("会改变声音（增强/省空间）", "用户明确选了才会做这些处理", listOf(
+        "asmr-voice", "asmr-surround", "audiobook", "ringtone"
     )),
     Triple("视频", "会重新编码画面", listOf("video-mp4-1080p", "video-mp4-720p", "video-copy-remux")),
     Triple("图片", "只处理画面", listOf("image-jpg", "image-png"))
@@ -48,7 +53,7 @@ fun PresetSheet(
             Modifier.fillMaxWidth().padding(22.dp, 16.dp, 22.dp, 4.dp),
             verticalAlignment = Alignment.Bottom
         ) {
-            Text("选输出格式", style = T20.copy(fontSize = 19.sp), modifier = Modifier.weight(1f))
+            Text("选输出预设", style = T20.copy(fontSize = 19.sp), modifier = Modifier.weight(1f))
             Text("${Presets.all().size} 种", style = T11)
         }
 

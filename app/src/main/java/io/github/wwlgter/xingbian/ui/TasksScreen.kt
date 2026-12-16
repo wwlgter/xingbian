@@ -18,7 +18,7 @@ import io.github.wwlgter.xingbian.core.Task
 import java.util.Locale
 
 @Composable
-fun TasksScreen(tasks: List<Task>, onCancel: (Task) -> Unit, onOpen: (Task) -> Unit) {
+fun TasksScreen(tasks: List<TaskUi>, onCancel: (TaskUi) -> Unit, onOpen: (TaskUi) -> Unit) {
     Column(Modifier.fillMaxSize().background(Bg)) {
         Row(
             Modifier.fillMaxWidth().padding(20.dp, 18.dp, 20.dp, 8.dp),
@@ -56,7 +56,7 @@ fun TasksScreen(tasks: List<Task>, onCancel: (Task) -> Unit, onOpen: (Task) -> U
 }
 
 @Composable
-private fun TaskRow(t: Task, onCancel: (Task) -> Unit, onOpen: (Task) -> Unit) {
+private fun TaskRow(t: TaskUi, onCancel: (TaskUi) -> Unit, onOpen: (TaskUi) -> Unit) {
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
             .clip(RoundedCornerShape(14.dp)).background(Surface)
@@ -65,7 +65,7 @@ private fun TaskRow(t: Task, onCancel: (Task) -> Unit, onOpen: (Task) -> Unit) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                t.item.name, style = T15, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                t.name, style = T15, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
             Text(
@@ -92,7 +92,11 @@ private fun TaskRow(t: Task, onCancel: (Task) -> Unit, onOpen: (Task) -> Unit) {
                 if (t.speed > 0) append(" · ").append(String.format(Locale.US, "%.1fx", t.speed))
                 if (t.elapsedMs > 0) append(" · ").append(dur(t.elapsedMs))
             }
-            Task.State.DONE -> "${t.presetName} → ${t.outName} · ${size(t.outSize)} · ${dur(t.elapsedMs)}"
+            Task.State.DONE -> buildString {
+                append(t.presetName).append(" → ").append(t.outName)
+                append(" · ").append(size(t.outSize)).append(" · ").append(dur(t.elapsedMs))
+                if (t.outInfo.isNotEmpty()) append("\n").append(t.outInfo)
+            }
             Task.State.FAILED -> t.error ?: "出错了"
             else -> t.presetName
         }

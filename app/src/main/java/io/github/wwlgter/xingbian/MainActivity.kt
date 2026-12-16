@@ -76,7 +76,7 @@ private fun Root(
 
     var tab by remember { mutableIntStateOf(0) }
     var picked by remember { mutableStateOf<List<Item>>(emptyList()) }
-    var preset by remember { mutableStateOf(Presets.byId("asmr-voice") ?: Presets.all().first()) }
+    var preset by remember { mutableStateOf(Presets.byId("audio-best") ?: Presets.all().first()) }
     var spatial by remember { mutableStateOf<SpatialSpec?>(null) }
     var homeLayout by remember { mutableStateOf(HomeLayout.load(prefs)) }
 
@@ -88,7 +88,7 @@ private fun Root(
     var showConvert by remember { mutableStateOf(false) }
     var showLayout by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Item?>(null) }
-    var tasks by remember { mutableStateOf<List<Task>>(emptyList()) }
+    var tasks by remember { mutableStateOf<List<io.github.wwlgter.xingbian.ui.TaskUi>>(emptyList()) }
 
     LaunchedEffect(Unit) { Hrtf.preload(ctx) }
 
@@ -126,11 +126,14 @@ private fun Root(
         }
     }
 
-    // 任务轮询
+    // 任务轮询：改成不可变快照，字段变化才会触发重组（以前同一个 Task 对象列表相等，界面不刷新）
     LaunchedEffect(Unit) {
         while (true) {
-            tasks = runCatching { Queue.get(ctx).all().toList() }.getOrDefault(emptyList())
-            delay(400)
+            val snap = runCatching {
+                Queue.get(ctx).all().map { it.toUi() }
+            }.getOrDefault(emptyList())
+            if (snap != tasks) tasks = snap
+            delay(150)
         }
     }
 
@@ -207,8 +210,8 @@ private fun Root(
                     )
                     2 -> TasksScreen(
                         tasks = tasks,
-                        onCancel = { runCatching { Queue.get(ctx).cancel(it) } },
-                        onOpen = { t -> runCatching { Fs.openWith(ctx, t.outFile) } }
+                        onCancel = { u -> runCatching { Queue.get(ctx).cancel(u.ref) } },
+                        onOpen = { u -> runCatching { Fs.openWith(ctx, u.ref.outFile) } }
                     )
                     else -> SettingsScreen(
                         themeMode = themeMode,

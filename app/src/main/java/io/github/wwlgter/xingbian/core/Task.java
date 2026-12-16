@@ -24,6 +24,8 @@ public final class Task {
     public volatile long elapsedMs;
     public volatile long outSize;
     public volatile boolean probed;
+    /** 完成时探测输出文件得到的一句事实描述（格式/采样率/声道/码率），给用户看实际质量。 */
+    public volatile String outInfo;
 
     public Task(long id, Item item, String outName, File outFile,
                 io.github.wwlgter.xingbian.engine.Spec spec, String presetName) {

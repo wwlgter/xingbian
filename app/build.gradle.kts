@@ -24,8 +24,8 @@ android {
         // compileSdk 保持 35 不变，只是声明「我按 Android 10 的存储模型运行」。
         targetSdk = 29
         // 打包时用 compileSdk 35 的 API，但运行时按 29 的行为走，这是允许的。
-        versionCode = 8
-        versionName = "0.7.0"
+        versionCode = 9
+        versionName = "0.8.0"
         // ABI 由下面的 splits 决定（Gradle 不允许 abiFilters 和 splits 同时存在）。
         // ffmpeg-kit 8.1.9 只提供 arm64-v8a 和 x86_64 两种原生库——我解开 AAR 确认过，
         // 里面只有 jni/arm64-v8a 和 jni/x86_64。armeabi-v7a 没有对应的 so，
@@ -73,10 +73,6 @@ android {
 
 dependencies {
     implementation(project(":engine"))
-    // 真 3D 渲染：Filament（Apache-2.0） + glTF 加载器 + ModelViewer 工具
-    implementation("com.google.android.filament:filament-android:1.56.0")
-    implementation("com.google.android.filament:gltfio-android:1.56.0")
-    implementation("com.google.android.filament:filament-utils-android:1.56.0")
 
     val composeBom = platform("androidx.compose:compose-bom:2024.09.03")
     implementation(composeBom)

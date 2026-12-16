@@ -14,6 +14,14 @@ public final class MediaInfo {
     public String audioCodec, videoCodec;
     public int sampleRate, channels, width, height;
     public double fps;
+    /** 音频码率（bps）。0 = 探测不到（比如有些 lossless 流）。 */
+    public long audioBitRate;
+    /** 位深（bits_per_sample / bits_per_raw_sample）；没有就按 sample_fmt 推断。 */
+    public int audioBitsPerSample;
+    public String audioSampleFmt;
+    /** 封面（attached_pic）在输入里的流序号；-1 = 没有。 */
+    public int coverStreamIndex = -1;
+    public boolean hasCover;
 
     /** 视频旋转角度（0/90/180/270），从 EXIF 或 displaymatrix 读出来；解析不到是 0。 */
     public int rotation;
@@ -63,9 +71,28 @@ public final class MediaInfo {
                         info.audioCodec = codec;
                         info.sampleRate = (int) num(s.get("sample_rate"), 0);
                         info.channels = (int) num(s.get("channels"), 0);
+                        info.audioBitRate = (long) num(s.get("bit_rate"), 0);
+                        int bits = (int) num(s.get("bits_per_sample"), 0);
+                        if (bits <= 0) bits = (int) num(s.get("bits_per_raw_sample"), 0);
+                        info.audioSampleFmt = str(s.get("sample_fmt"));
+                        if (bits <= 0) bits = bitsFromFmt(info.audioSampleFmt);
+                        info.audioBitsPerSample = bits;
                     }
                     info.hasAudio = true;
                 } else if ("video".equals(type)) {
+                    boolean attachedPic = false;
+                    Object disp = s.get("disposition");
+                    if (disp instanceof Map) {
+                        @SuppressWarnings("unchecked")
+                        Map<String, Object> d = (Map<String, Object>) disp;
+                        attachedPic = num(d.get("attached_pic"), 0) > 0;
+                    }
+                    if (attachedPic) {
+                        info.hasCover = true;
+                        info.coverStreamIndex = (int) num(s.get("index"), -1);
+                        if (info.coverStreamIndex < 0) info.coverStreamIndex = (int) num(s.get("index"), 0);
+                        continue;
+                    }
                     if (!info.hasVideo) {
                         info.videoCodec = codec;
                         info.width = (int) num(s.get("width"), 0);
@@ -84,6 +111,16 @@ public final class MediaInfo {
             info.fps = bestFps;
         }
         return info;
+    }
+
+    private static int bitsFromFmt(String fmt) {
+        if (fmt == null) return 0;
+        if (fmt.startsWith("s16") || fmt.startsWith("u16")) return 16;
+        if (fmt.startsWith("s32") || fmt.startsWith("flt") || fmt.startsWith("dbl")) return 32;
+        if (fmt.startsWith("s64") || fmt.startsWith("dbl")) return 64;
+        if (fmt.startsWith("u8") || fmt.startsWith("s8")) return 8;
+        if (fmt.startsWith("s24")) return 24;
+        return 0;
     }
 
     /** 一行中文摘要，UI 标题栏直接用。 */

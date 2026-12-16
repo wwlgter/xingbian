@@ -56,14 +56,80 @@ public final class Presets {
     private interface Applier { void apply(Spec s); }
 
     private static final Preset[] ITEMS = new Preset[] {
-        new Preset("asmr-voice", "ASMR 人声",
-            "人声清楚、底噪干净，文件不大",
+        new Preset("audio-best", "最高音质（原样提取）",
+            "能直接复制就不重编码；否则无损转 FLAC",
+            Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
+                // 具体是 copy 还是转 FLAC、输出扩展名，由 Conv 按源音频编码决定
+                s.audioCodec = "copy";
+                s.bitrateKbps = 0;
+                s.vbrQuality = -1;
+                s.sampleRate = 0;
+                s.channels = 0;
+                s.denoise = false;
+                s.loudnorm = false;
+                s.bassDb = 0; s.trebleDb = 0; s.surround = 0;
+                s.gainDb = 0; s.tempo = 1.0;
+                s.fadeIn = 0; s.fadeOut = 0;
+                s.trimStart = 0; s.trimEnd = 0;
+                s.spatial = null;
+            }}),
+
+        new Preset("mp3-hq", "MP3 高音质 320k",
+            "320kbps，保留原声道和采样率，不做额外处理",
             Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
                 s.audioCodec = "libmp3lame";
-                s.bitrateKbps = 192;
+                s.bitrateKbps = 320;
+                s.vbrQuality = -1;
+                s.sampleRate = 0;
+                s.channels = 0;
+                s.denoise = false;
+                s.loudnorm = false;
+                s.bassDb = 0; s.trebleDb = 0; s.surround = 0;
+                s.gainDb = 0; s.tempo = 1.0;
+                s.fadeIn = 0; s.fadeOut = 0;
+                s.trimStart = 0; s.trimEnd = 0;
+            }}),
+
+        new Preset("aac-hq", "M4A 高音质 AAC 256k",
+            "256kbps AAC，保留原声道和采样率，不做额外处理",
+            Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
+                s.audioCodec = "aac";
+                s.bitrateKbps = 256;
+                s.vbrQuality = -1;
+                s.sampleRate = 0;
+                s.channels = 0;
+                s.denoise = false;
+                s.loudnorm = false;
+                s.bassDb = 0; s.trebleDb = 0; s.surround = 0;
+                s.gainDb = 0; s.tempo = 1.0;
+                s.fadeIn = 0; s.fadeOut = 0;
+                s.trimStart = 0; s.trimEnd = 0;
+            }}),
+
+        new Preset("flac-lossless", "无损 FLAC",
+            "无损压缩，保留采样率与声道",
+            Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
+                s.audioCodec = "flac";
+                s.bitrateKbps = 0;
+                s.vbrQuality = -1;
+                s.sampleRate = 0;
+                s.channels = 0;
+                s.denoise = false;
+                s.loudnorm = false;
+                s.bassDb = 0; s.trebleDb = 0; s.surround = 0;
+                s.gainDb = 0; s.tempo = 1.0;
+                s.fadeIn = 0; s.fadeOut = 0;
+                s.trimStart = 0; s.trimEnd = 0;
+            }}),
+
+        new Preset("asmr-voice", "人声修复（降噪+响度）",
+            "会降噪并把响度统一到 -16 LUFS，会改变原声",
+            Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
+                s.audioCodec = "libmp3lame";
+                s.bitrateKbps = 256;
                 s.vbrQuality = -1;
                 s.sampleRate = 0;   // 0 = 跟随源，不主动降采样
-                s.channels = 1;
+                s.channels = 0;     // 保留原声道，不再强制单声道
                 s.denoise = true;
                 s.denoiseStrength = 15;
                 s.loudnorm = true;
@@ -75,88 +141,52 @@ public final class Presets {
                 s.trimStart = 0; s.trimEnd = 0;
             }}),
 
-        new Preset("asmr-surround", "ASMR 环绕",
-            "声音从耳边展开，有包围感",
-            Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
-                s.audioCodec = "libmp3lame";
-                s.bitrateKbps = 256;
-                s.vbrQuality = -1;
-                s.sampleRate = 0;   // 0 = 跟随源，不主动降采样
-                s.channels = 2;
-                s.denoise = true;
-                s.denoiseStrength = 10;
-                s.loudnorm = true;
-                s.targetLufs = -16;
-                s.truePeak = -1.5;
-                s.bassDb = 0; s.trebleDb = 0;
-                s.surround = 2;          // stereowiden
-                s.gainDb = 0; s.tempo = 1.0;
-                s.fadeIn = 0; s.fadeOut = 0;
-                s.trimStart = 0; s.trimEnd = 0;
-            }}),
-
-        new Preset("asmr-wide", "ASMR 超宽",
-            "左右拉得很开，敲击、翻书更立体",
-            Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
-                s.audioCodec = "libmp3lame";
-                s.bitrateKbps = 256;
-                s.vbrQuality = -1;
-                s.sampleRate = 0;   // 0 = 跟随源，不主动降采样
-                s.channels = 2;
-                s.denoise = true;
-                s.denoiseStrength = 10;
-                s.loudnorm = false;
-                s.bassDb = 2; s.trebleDb = 0;
-                s.surround = 3;          // extrastereo
-                s.gainDb = 0; s.tempo = 1.0;
-                s.fadeIn = 0; s.fadeOut = 0;
-                s.trimStart = 0; s.trimEnd = 0;
-            }}),
-
-        new Preset("asmr-binaural", "ASMR 双耳",
-            "细节最多，发烧友向",
-            Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
-                s.audioCodec = "libmp3lame";
-                s.bitrateKbps = 320;
-                s.vbrQuality = -1;
-                s.sampleRate = 0;   // 0 = 跟随源，不主动降采样
-                s.channels = 2;
-                s.denoise = false;
-                s.loudnorm = false;
-                s.bassDb = 0; s.trebleDb = 0;
-                s.surround = 1;          // haas
-                s.gainDb = 0; s.tempo = 1.0;
-                s.fadeIn = 0; s.fadeOut = 0;
-                s.trimStart = 0; s.trimEnd = 0;
-            }}),
-
-        new Preset("podcast", "播客",
-            "对谈直接能发，不用再调音量",
-            Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
-                s.audioCodec = "libmp3lame";
-                s.bitrateKbps = 128;
-                s.vbrQuality = -1;
-                s.sampleRate = 0;   // 0 = 跟随源
-                s.channels = 2;
-                s.denoise = true;
-                s.denoiseStrength = 30;
-                s.loudnorm = true;
-                s.targetLufs = -16;
-                s.truePeak = -1.5;
-                s.bassDb = 0; s.trebleDb = 0; s.surround = 0;
-                s.gainDb = 0; s.tempo = 1.0;
-                s.fadeIn = 0; s.fadeOut = 0;
-                s.trimStart = 0; s.trimEnd = 0;
-            }}),
-
-        new Preset("music-hifi", "音乐高保真",
-            "原汁原味，不动动态",
+        new Preset("asmr-surround", "双耳环绕（需耳机）",
+            "用 HRTF 把左右声道放到头部两侧，外放听不出，需戴耳机",
             Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
                 s.audioCodec = "libmp3lame";
                 s.bitrateKbps = 320;
                 s.vbrQuality = -1;
                 s.sampleRate = 0;
-                s.channels = 2;
+                s.channels = 0;
+                s.denoise = false;
+                s.loudnorm = false;
+                s.bassDb = 0; s.trebleDb = 0;
+                s.surround = 0;
+                s.gainDb = 0; s.tempo = 1.0;
+                s.fadeIn = 0; s.fadeOut = 0;
+                s.trimStart = 0; s.trimEnd = 0;
+                SpatialSpec sp = new SpatialSpec();
+                sp.binaural = true;
+                sp.taps.add(new SpatialSpec.Tap(SpatialSpec.Channel.LEFT, 0, 270.0, 0.0, 0.0));
+                sp.taps.add(new SpatialSpec.Tap(SpatialSpec.Channel.RIGHT, 0, 90.0, 0.0, 0.0));
+                s.spatial = sp;
+            }}),
+
+        new Preset("podcast", "播客",
+            "192kbps，保留声道，不做降噪/响度处理",
+            Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
+                s.audioCodec = "libmp3lame";
+                s.bitrateKbps = 192;
+                s.vbrQuality = -1;
+                s.sampleRate = 0;
+                s.channels = 0;
+                s.denoise = false;
+                s.loudnorm = false;
+                s.bassDb = 0; s.trebleDb = 0; s.surround = 0;
+                s.gainDb = 0; s.tempo = 1.0;
+                s.fadeIn = 0; s.fadeOut = 0;
+                s.trimStart = 0; s.trimEnd = 0;
+            }}),
+
+        new Preset("music-hifi", "音乐高保真 320k",
+            "原汁原味，320kbps，不动动态与声道",
+            Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
+                s.audioCodec = "libmp3lame";
+                s.bitrateKbps = 320;
+                s.vbrQuality = -1;
+                s.sampleRate = 0;
+                s.channels = 0;
                 s.denoise = false;
                 s.denoiseStrength = 30;
                 s.loudnorm = false;
@@ -168,8 +198,8 @@ public final class Presets {
                 s.trimStart = 0; s.trimEnd = 0;
             }}),
 
-        new Preset("audiobook", "有声书",
-            "长章节省空间，通勤听够用",
+        new Preset("audiobook", "有声书（省空间）",
+            "省空间：22.05kHz 单声道 64kbps，不做响度处理",
             Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
                 s.audioCodec = "libmp3lame";
                 s.bitrateKbps = 64;
@@ -178,7 +208,7 @@ public final class Presets {
                 s.channels = 1;
                 s.denoise = false;
                 s.denoiseStrength = 30;
-                s.loudnorm = true;
+                s.loudnorm = false;
                 s.targetLufs = -18;
                 s.truePeak = -1.5;
                 s.bassDb = 0; s.trebleDb = 0; s.surround = 0;
@@ -191,10 +221,10 @@ public final class Presets {
             "取前 30 秒，结尾自动淡出",
             Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
                 s.audioCodec = "libmp3lame";
-                s.bitrateKbps = 128;
+                s.bitrateKbps = 192;
                 s.vbrQuality = -1;
                 s.sampleRate = 0;   // 0 = 跟随源
-                s.channels = 2;
+                s.channels = 0;
                 s.denoise = false;
                 s.denoiseStrength = 30;
                 s.loudnorm = false;
@@ -209,9 +239,9 @@ public final class Presets {
             }}),
 
         new Preset("lossless-wav", "无损 WAV",
-            "一点不压，无损",
+            "不压损，24bit PCM，保留原始采样率与声道",
             Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
-                s.audioCodec = "pcm_s16le";
+                s.audioCodec = "pcm_s24le";
                 s.bitrateKbps = 0;
                 s.vbrQuality = -1;
                 s.sampleRate = 0;

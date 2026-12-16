@@ -31,7 +31,7 @@ private data class ToolDef(
 @Composable
 fun HomeDashboard(
     picked: List<Item>,
-    tasks: List<Task>,
+    tasks: List<TaskUi>,
     layout: HomeLayout,
     onPickFile: () -> Unit,
     onOpenConvert: () -> Unit,
@@ -191,7 +191,7 @@ private fun ToolCard(tool: ToolDef, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun RecentSection(tasks: List<Task>, onOpenTasks: () -> Unit) {
+private fun RecentSection(tasks: List<TaskUi>, onOpenTasks: () -> Unit) {
     val recent = tasks.sortedByDescending { it.id }.take(3)
     Column {
         SectionTitle(
@@ -235,7 +235,7 @@ private fun RecentSection(tasks: List<Task>, onOpenTasks: () -> Unit) {
                         )
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(t.item.name, style = T15, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(t.name, style = T15, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 when (t.state) {

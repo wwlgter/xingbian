@@ -73,7 +73,6 @@ public final class FfmpegArgs {
     // AUDIO
     // ------------------------------------------------------------------
     private static void buildAudio(Spec s, List<String> a) {
-        a.add("-vn");
         String codec = s.audioCodec;
 
         boolean hasSegments = s.segments != null && !s.segments.isEmpty();
@@ -82,9 +81,11 @@ public final class FfmpegArgs {
 
         if (spatial || hasSegments) {
             buildFilterGraph(s, a, spatial, hasSegments);
+            // 滤镜链模式下映射的是滤镜输出，视频（含封面）不带
+            a.add("-vn");
         } else {
             // 末尾的 ? 让「没有音轨」时 ffmpeg 直接报 Output file does not contain any stream，
-            // 而不是悄悄产出空文件。
+            // 而不是悄悄产出空文件。显式只挑音频流（不写 -vn 是为了给封面留位置）
             a.add("-map");
             a.add("0:a:0?");
         }
@@ -92,6 +93,7 @@ public final class FfmpegArgs {
         if ("copy".equals(codec)) {
             a.add("-c:a");
             a.add("copy");
+            if (!spatial && !hasSegments) addCover(s, a);
             return;
         }
 
@@ -114,12 +116,18 @@ public final class FfmpegArgs {
                 a.add("-q:a");
                 a.add(String.valueOf(q));
             }
+            // LAME 的最高心理声学质量档（不影响码率），320k CBR 下也值得开
+            a.add("-compression_level");
+            a.add("0");
         } else if ("aac".equals(codec) || "libopus".equals(codec)) {
             int kbps = s.bitrateKbps > 0 ? s.bitrateKbps : ("aac".equals(codec) ? 128 : 96);
             a.add("-b:a");
             a.add(kbps + "k");
+        } else if ("flac".equals(codec)) {
+            a.add("-compression_level");
+            a.add("8");
         }
-        // flac 是无损，pcm_s16le 走 wav 容器，都不吃 -b:a
+        // flac 是无损，pcm_* 走 wav 容器，都不吃 -b:a
 
         if (s.sampleRate > 0) {
             a.add("-ar");
@@ -129,6 +137,21 @@ public final class FfmpegArgs {
             a.add("-ac");
             a.add(String.valueOf(s.channels));
         }
+        if (!spatial && !hasSegments) addCover(s, a);
+    }
+
+    /** 封面（attached_pic）只在音频模式、目标容器支持时按原样复制，不进主视频流。 */
+    private static void addCover(Spec s, List<String> a) {
+        if (s.info == null || s.info.coverStreamIndex < 0) return;
+        String ext = ext(s.output);
+        if (!("mp3".equals(ext) || "m4a".equals(ext) || "mp4".equals(ext)
+                || "flac".equals(ext) || "ogg".equals(ext) || "opus".equals(ext))) return;
+        a.add("-map");
+        a.add("0:" + s.info.coverStreamIndex);
+        a.add("-c:v");
+        a.add("copy");
+        a.add("-disposition:v:0");
+        a.add("attached_pic");
     }
 
     // ------------------------------------------------------------------
@@ -620,6 +643,10 @@ public final class FfmpegArgs {
         if (s.stripMetadata) {
             a.add("-map_metadata");
             a.add("-1");
+        } else {
+            // 明确保留源文件的标题/艺术家/专辑等元数据（切片、重编码时也不丢）
+            a.add("-map_metadata");
+            a.add("0");
         }
         if (s.title != null) {
             a.add("-metadata");
@@ -767,8 +794,8 @@ public final class FfmpegArgs {
         if ("flac".equals(s.audioCodec) && s.bitrateKbps > 0) {
             throw new IllegalArgumentException("flac 是无损编码，不能设码率（现在 bitrateKbps=" + s.bitrateKbps + "）");
         }
-        if ("pcm_s16le".equals(s.audioCodec) && s.bitrateKbps > 0) {
-            throw new IllegalArgumentException("pcm_s16le 是无损编码，不能设码率（现在 bitrateKbps=" + s.bitrateKbps + "）");
+        if (s.audioCodec != null && s.audioCodec.startsWith("pcm_") && s.bitrateKbps > 0) {
+            throw new IllegalArgumentException(s.audioCodec + " 是无损编码，不能设码率（现在 bitrateKbps=" + s.bitrateKbps + "）");
         }
         validateBitrate(s);
         if ("copy".equals(s.audioCodec)) {
@@ -1060,7 +1087,7 @@ public final class FfmpegArgs {
     // 小工具
     // ------------------------------------------------------------------
     static final List<String> AUDIO_CODECS = Arrays.asList(
-            "libmp3lame", "aac", "flac", "libopus", "pcm_s16le", "copy");
+            "libmp3lame", "aac", "flac", "libopus", "pcm_s16le", "pcm_s24le", "pcm_s32le", "copy");
     static final List<String> VIDEO_CODECS = Arrays.asList(
             "copy", "libx264", "libx265", "libvpx-vp9", "mpeg4");
     static final List<String> IMAGE_CODECS = Arrays.asList(

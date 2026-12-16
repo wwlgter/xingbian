@@ -17,8 +17,29 @@ class XingApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        installCrashLog()
         // 后台提前把 HRTF 资源解出来，别等到第一次打开 3D 声场时卡主线程
         io.github.wwlgter.xingbian.core.Hrtf.preload(this)
+    }
+
+    /** 崩溃时把堆栈写到文件（应用目录 + 输出目录各一份），下次能查是什么原因。 */
+    private fun installCrashLog() {
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            try {
+                val text = "time=" + java.util.Date() + "\nthread=" + t.name + "\n" +
+                        android.util.Log.getStackTraceString(e)
+                try { java.io.File(filesDir, "crash-last.txt").writeText(text) } catch (_: Throwable) {}
+                try {
+                    getExternalFilesDir(null)?.let { java.io.File(it, "crash-last.txt").writeText(text) }
+                } catch (_: Throwable) {}
+                try {
+                    val dir = io.github.wwlgter.xingbian.core.Prefs(this).resolvedOutDir(this)
+                    if (dir.exists() || dir.mkdirs()) java.io.File(dir, "crash-last.txt").writeText(text)
+                } catch (_: Throwable) {}
+            } catch (_: Throwable) {}
+            prev?.uncaughtException(t, e)
+        }
     }
 
     override fun newImageLoader(): ImageLoader =

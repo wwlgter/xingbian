@@ -54,6 +54,14 @@ object Realtime {
 
     /** 准备好 PCM 并开始从 seekMs 播放。true = 实时引擎已接管。 */
     fun start(ctx: Context, path: String, spec: SpatialSpec, masterGainDb: Float = 0f, seekMs: Long = 0L): Boolean {
+        // 换文件前先关掉旧引擎，避免解码覆盖正在 mmap 的 PCM 文件
+        synchronized(nativeLock) {
+            if (audio != null && loadedFor != path) {
+                runCatching { audio?.close() }
+                audio = null
+                loadedFor = null
+            }
+        }
         if (!prepare(ctx, path)) return false
         synchronized(nativeLock) {
             try {

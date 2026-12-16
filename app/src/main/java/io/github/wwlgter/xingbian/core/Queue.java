@@ -328,7 +328,7 @@ public final class Queue {
     /** 转换完成后探测输出文件，给用户看「实际输出了什么」。 */
     private String describeOutput(Task t) {
         try {
-            if (!t.outFile.isFile) return "";
+            if (!t.outFile.isFile()) return "";
             io.github.wwlgter.xingbian.engine.MediaInfo oi =
                     io.github.wwlgter.xingbian.engine.Probe.probeInfo(t.outFile.getAbsolutePath());
             if (oi == null || !oi.hasAudio) return "";

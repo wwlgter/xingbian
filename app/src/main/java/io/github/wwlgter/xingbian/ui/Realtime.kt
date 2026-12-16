@@ -20,6 +20,7 @@ object Realtime {
     private var loadedFor: String? = null
     private val pcmLock = Any()
     private val nativeLock = Any()
+    @Volatile private var generation = 0
 
     private fun pcmFile(ctx: Context) = File(ctx.cacheDir, "pcm_preview.s16")
     private fun keyFile(ctx: Context) = File(ctx.cacheDir, "pcm_preview.key")
@@ -54,6 +55,7 @@ object Realtime {
 
     /** 准备好 PCM 并开始从 seekMs 播放。true = 实时引擎已接管。 */
     fun start(ctx: Context, path: String, spec: SpatialSpec, masterGainDb: Float = 0f, seekMs: Long = 0L): Boolean {
+        val gen = generation
         // 换文件前先关掉旧引擎，避免解码覆盖正在 mmap 的 PCM 文件
         synchronized(nativeLock) {
             if (audio != null && loadedFor != path) {
@@ -64,6 +66,7 @@ object Realtime {
         }
         if (!prepare(ctx, path)) return false
         synchronized(nativeLock) {
+            if (gen != generation) return false
             try {
                 var a = audio
                 if (a == null || loadedFor != path) {
@@ -73,6 +76,12 @@ object Realtime {
                     if (!a.loadPcm16(pcmFile(ctx).absolutePath)) { a.close(); return false }
                     audio = a
                     loadedFor = path
+                }
+                if (gen != generation) {
+                    runCatching { audio?.close() }
+                    audio = null
+                    loadedFor = null
+                    return false
                 }
                 val eng = a ?: return false
                 eng.setTimeline(spec, masterGainDb)
@@ -114,6 +123,7 @@ object Realtime {
     }
 
     fun release() {
+        generation++
         synchronized(nativeLock) {
             try { audio?.close() } catch (t: Throwable) { }
             audio = null

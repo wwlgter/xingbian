@@ -80,7 +80,7 @@
 
 ## 下载和上手
 
-到 [Releases](https://github.com/wwlgter/xingbian/releases) 下载 `形变-11-手机版.apk`，arm64，Android 10 及以上。模拟器用 `形变-11-模拟器版.apk`，x86_64。
+到 [Releases](https://github.com/wwlgter/xingbian/releases) 下载 `Xingbian-11-phone.apk`，arm64，Android 10 及以上。模拟器用 `Xingbian-11-emulator.apk`，x86_64。
 
 1. 装上打开，主题默认跟系统。
 2. 想直接转换：首页点「转换」选文件，默认预设就是「最高音质」。

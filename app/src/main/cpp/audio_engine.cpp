@@ -645,8 +645,8 @@ static AAudioStream* openOutputStream(Engine* e, aaudio_performance_mode_t mode,
         if (err) *err = (int) r;
         return nullptr;
     }
-    aaudio_sample_rate_t rate = AAudioStream_getSampleRate(stream);
-    aaudio_format_t fmt = AAudioStream_getDataFormat(stream);
+    int32_t rate = AAudioStream_getSampleRate(stream);
+    aaudio_format_t fmt = AAudioStream_getFormat(stream);
     int32_t ch = AAudioStream_getChannelCount(stream);
     if (rate != SR || fmt != AAUDIO_FORMAT_PCM_FLOAT || ch != 2) {
         LOGE("unexpected stream: rate=%d fmt=%d ch=%d", (int) rate, (int) fmt, (int) ch);

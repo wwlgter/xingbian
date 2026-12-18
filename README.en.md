@@ -136,9 +136,10 @@ Metadata (title, artist, album) and cover art are kept where the container suppo
 
 ## Known issues
 
-- Real-time preview handles up to 64 clips per track; export is unlimited.
-- Preview PCM for long files takes disk space, about 11 MB per minute; the cache can be cleared after leaving the editor.
-- The 0.8.0 real-time engine and 3D renderer are the largest changes so far and are still being refined on devices. If something goes wrong, open an issue with your device and Android version; for crashes, paste `crash-last.txt` from the app or output directory.
+- Real-time preview handles up to 64 clips per track and 24 tracks; exceeding this is reported in the editor (export follows the same limit).
+- Preview PCM for long files takes disk space, about 11 MB per minute; the cache can be cleared after leaving the editor. Since 0.9.0 it is pre-decoded in the background when the editor opens and written atomically via a temp file.
+- Denoise and loudness normalization are export-only; the real-time preview does not include them (labelled in the UI). Bass, treble, master gain, per-clip gain and fades are live.
+- 0.9.0 unified export/preview levels (HRIR energy normalization, multi-source headroom, soft limiting) and switched the fallback preview to lossless FLAC. 3D rendering and AAudio output still depend on the device. If something goes wrong, open an issue with your device and Android version; for crashes, paste `crash-last.txt` from the app or output directory.
 
 ## License and credits
 

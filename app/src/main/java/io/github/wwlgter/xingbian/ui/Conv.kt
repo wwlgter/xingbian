@@ -16,7 +16,12 @@ import java.io.File
 /** 按预设决定输出扩展名。 */
 fun outExt(s: Spec): String = when (s.mode) {
     Spec.Mode.VIDEO -> ".mp4"
-    Spec.Mode.IMAGE -> ".jpg"
+    Spec.Mode.IMAGE -> when (s.imageCodec) {
+        "png" -> ".png"
+        "libwebp" -> ".webp"
+        "gif" -> ".gif"
+        else -> ".jpg"
+    }
     Spec.Mode.REMUX -> ".mkv"
     else -> {
         val c = s.audioCodec ?: "libmp3lame"
@@ -77,7 +82,7 @@ fun buildTasks(ctx: Context, items: List<Item>, preset: Presets.Preset, spatial:
                 "flac" -> ".flac"
                 "opus" -> ".opus"
                 "vorbis" -> ".ogg"
-                "pcm_s16le", "pcm_s24le", "pcm_s32le" -> ".wav"
+                "pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le", "pcm_f64le" -> ".wav"
                 else -> null
             }
             if (copyExt != null) {

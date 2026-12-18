@@ -1,5 +1,6 @@
 package io.github.wwlgter.xingbian.ui
 
+import androidx.activity.compose.BackHandler
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.background
@@ -43,16 +44,17 @@ private fun quickSpatial(kind: Int): SpatialSpec {
     when (kind) {
         0 -> s.taps.add(SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 0.0, 0.0, 0.0))
         1 -> {
+            // 一条声源 + 整体旋转；以前 4 条同源 -3dB 叠加约 +9dB，还会梳状滤波
             s.rotationDegPerSec = 60.0
-            for (i in 0 until 4) s.taps.add(SpatialSpec.Tap(SpatialSpec.Channel.BOTH, i * 40, i * 90.0, 0.0, -3.0))
+            s.taps.add(SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 0.0, 0.0, 0.0))
         }
         2 -> {
             s.rotationDegPerSec = -60.0
-            for (i in 0 until 4) s.taps.add(SpatialSpec.Tap(SpatialSpec.Channel.BOTH, i * 40, i * 90.0, 0.0, -3.0))
+            s.taps.add(SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 0.0, 0.0, 0.0))
         }
         else -> {
             s.taps.add(SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 0.0, 0.0, 0.0))
-            s.taps.add(SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 90, 180.0, 0.0, -6.0))
+            s.taps.add(SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 120, 180.0, 0.0, -6.0))
         }
     }
     return s
@@ -67,6 +69,9 @@ private fun quickSpatial(kind: Int): SpatialSpec {
 fun SpatialEditor(
     initial: SpatialSpec?,
     previewPath: String?,
+    masterGainDb: Float = 0f,
+    bassDb: Float = 0f,
+    trebleDb: Float = 0f,
     onApply: (SpatialSpec?) -> Unit,
     onClose: () -> Unit
 ) {
@@ -76,8 +81,15 @@ fun SpatialEditor(
     var sel by remember { mutableIntStateOf(0) }
     var playState by remember { mutableIntStateOf(0) }
     var err by remember { mutableStateOf("") }
+    var hint by remember { mutableStateOf("") }
+    var fallback by remember { mutableStateOf(false) }
     var advanced by remember { mutableStateOf(false) }
     val active = remember { AtomicBoolean(true) }
+    BackHandler { onClose() }
+
+    LaunchedEffect(previewPath) {
+        if (previewPath != null) Realtime.prewarm(ctx, previewPath)
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -88,17 +100,40 @@ fun SpatialEditor(
     }
 
     // 实时播放时，改参数立刻生效
-    LaunchedEffect(spec) {
-        if (playState == 2) Realtime.update(spec, 0f)
+    LaunchedEffect(playState, fallback, spec, masterGainDb, bassDb, trebleDb) {
+        if (playState == 2) {
+            if (fallback) {
+                hint = "渲染试听（非实时）：改动后请重新点试听"
+            } else {
+                delay(16)
+                Realtime.update(spec, masterGainDb, bassDb, trebleDb)
+            }
+        }
     }
 
     // 整段播完自动回到「试听」状态（fallback 的 Preview 自己会在结束时置 0）
-    LaunchedEffect(playState) {
+    LaunchedEffect(playState, fallback) {
         if (playState == 2) {
             var started = false
+            var idle = 0
             while (playState == 2) {
-                if (Realtime.isPlaying()) started = true
-                else if (started) { playState = 0; break }
+                if (fallback) {
+                    delay(150)
+                    continue
+                }
+                if (Realtime.isPlaying()) {
+                    started = true
+                    idle = 0
+                } else {
+                    if (Realtime.positionMs() > 0) started = true
+                    idle++
+                    if (started || idle > 8) {
+                        val code = Realtime.lastErrorCode()
+                        if (code != 0) err = "音频流中断（$code）"
+                        playState = 0
+                        break
+                    }
+                }
                 delay(150)
             }
         }
@@ -167,10 +202,23 @@ fun SpatialEditor(
         ) {
             Text("快捷", style = T11)
             listOf("单点" to 0, "顺时针" to 1, "逆时针" to 2, "前后" to 3).forEach { (name, kind) ->
-                SmallChip(name, false) {
-                    spec = quickSpatial(kind)
-                    sel = 0
+                val on = when (kind) {
+                    1 -> spec.rotationDegPerSec > 0
+                    2 -> spec.rotationDegPerSec < 0
+                    else -> false
+                }
+                SmallChip(name, on) {
                     err = ""
+                    if (kind == 1 || kind == 2) {
+                        val c = spec.copy()
+                        c.rotationDegPerSec = if (kind == 1) 60.0 else -60.0
+                        spec = c
+                    } else if (spec.taps.any { it.clips?.isNotEmpty() == true }) {
+                        err = "当前声场带时间轴片段；单点/前后模板会替换片段，请用旋转或返回时间轴"
+                    } else {
+                        spec = quickSpatial(kind)
+                        sel = 0
+                    }
                 }
             }
         }
@@ -189,16 +237,19 @@ fun SpatialEditor(
                     Modifier.clip(RoundedCornerShape(10.dp)).background(Surface2)
                         .border(1.dp, Line, RoundedCornerShape(10.dp))
                         .clickable {
-                            update { c ->
-                                val base = c.taps.getOrNull(safeSel) ?: SpatialSpec.Tap()
-                                c.taps.add(
-                                    SpatialSpec.Tap(
-                                        base.channel, 0,
-                                        (base.azimuth + 90.0) % 360.0, base.elevation, base.gainDb
-                                    )
-                                )
+                            if (spec.taps.size >= 24) {
+                                err = "最多 24 个声源"
+                            } else {
+                                err = ""
+                                update { c ->
+                                    val base = c.taps.getOrNull(safeSel) ?: SpatialSpec.Tap()
+                                    val n = base.copy()
+                                    n.azimuth = (base.azimuth + 90.0) % 360.0
+                                    n.gainDb = (base.gainDb - 6.0).coerceAtLeast(-24.0)
+                                    c.taps.add(n)
+                                }
+                                sel = spec.taps.size - 1
                             }
-                            sel = spec.taps.size - 1
                         }
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -215,11 +266,19 @@ fun SpatialEditor(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("声源 ${safeSel + 1}", style = T15.copy(fontWeight = FontWeight.SemiBold), modifier = Modifier.weight(1f))
                             IconButton(onClick = {
-                                update { c ->
-                                    val base = c.taps[safeSel]
-                                    c.taps.add(SpatialSpec.Tap(base.channel, base.delayMs, (base.azimuth + 30.0) % 360.0, base.elevation, base.gainDb))
+                                if (spec.taps.size >= 24) {
+                                    err = "最多 24 个声源"
+                                } else {
+                                    err = ""
+                                    update { c ->
+                                        val base = c.taps[safeSel]
+                                        val n = base.copy()
+                                        n.azimuth = (base.azimuth + 30.0) % 360.0
+                                        n.gainDb = (base.gainDb - 6.0).coerceAtLeast(-24.0)
+                                        c.taps.add(n)
+                                    }
+                                    sel = spec.taps.size - 1
                                 }
-                                sel = spec.taps.size - 1
                             }) { AppIcon(R.drawable.ic_copy, "复制这条", tint = TextMid, size = 18.dp) }
                             IconButton(onClick = {
                                 update { c ->
@@ -308,6 +367,7 @@ fun SpatialEditor(
 
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
             if (err.isNotEmpty()) Text(err, style = T11.copy(color = Bad), modifier = Modifier.padding(bottom = 4.dp))
+            if (hint.isNotEmpty()) Text(hint, style = T11, modifier = Modifier.padding(bottom = 4.dp))
             if (previewPath == null) {
                 Text("先选一个音频文件才能试听", style = T11, modifier = Modifier.padding(bottom = 6.dp))
             }
@@ -323,26 +383,48 @@ fun SpatialEditor(
                         if (path != null) {
                             if (playState == 2) {
                                 Realtime.pause(); Preview.stop(); playState = 0
+                                fallback = false; hint = ""
                             } else if (playState != 1) {
-                                playState = 1; err = ""
+                                playState = 1; err = ""; hint = ""; fallback = false
                                 val snap = spec.copy()
                                 Thread {
                                     val handler = Handler(Looper.getMainLooper())
-                                    val live = Realtime.start(ctx, path, snap, 0f, 0L)
+                                    val live = Realtime.start(ctx, path, snap, masterGainDb, 0L, bassDb, trebleDb)
                                     handler.post {
                                         if (!active.get()) return@post
                                         if (live) {
                                             playState = 2
                                         } else {
+                                            val reason = Realtime.lastError
+                                            if (reason.startsWith("源音频解码失败") || reason.contains("PCM")
+                                                || reason.contains("HRIR") || reason.contains("没有可播放")
+                                                || reason == "已取消") {
+                                                playState = 0
+                                                err = "试听失败：$reason"
+                                                return@post
+                                            }
                                             Thread {
-                                                val f = Preview.renderSpatial(ctx, path, snap, hrtfDir, seconds = 0)
+                                                val f = Preview.renderSpatial(ctx, path, snap, hrtfDir,
+                                                    seconds = 0, masterGainDb = masterGainDb,
+                                                    bassDb = bassDb.roundToInt(),
+                                                    trebleDb = trebleDb.roundToInt())
                                                 handler.post {
                                                     if (!active.get()) return@post
                                                     if (f == null) {
                                                         playState = 0; err = "试听失败"
                                                     } else {
-                                                        val ok = Preview.play(f) { playState = 0 }
-                                                        if (ok) playState = 2 else { playState = 0; err = "播放失败" }
+                                                        fallback = true
+                                                        hint = "渲染试听（非实时）：改动后请重新点试听"
+                                                        err = ""
+                                                        val ok = Preview.play(f) {
+                                                            if (active.get()) {
+                                                                playState = 0; fallback = false; hint = ""
+                                                            }
+                                                        }
+                                                        if (ok) playState = 2 else {
+                                                            playState = 0; fallback = false; hint = ""
+                                                            err = "播放失败"
+                                                        }
                                                     }
                                                 }
                                             }.start()

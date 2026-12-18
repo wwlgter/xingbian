@@ -32,6 +32,14 @@ public final class SpatialSpec {
             this.elevation = elevation;
             this.gainDb = gainDb;
         }
+
+        /** 深拷贝：clips/enabled 一起带走，源列表不共享。 */
+        public Tap copy() {
+            Tap n = new Tap(channel, delayMs, azimuth, elevation, gainDb);
+            n.enabled = enabled;
+            if (clips != null) n.clips = new ArrayList<Clip>(clips);
+            return n;
+        }
     }
 
     public final List<Tap> taps = new ArrayList<Tap>();
@@ -56,10 +64,7 @@ public final class SpatialSpec {
         c.rotationDegPerSec = rotationDegPerSec;
         c.binaural = binaural;
         for (Tap t : taps) {
-            Tap n = new Tap(t.channel, t.delayMs, t.azimuth, t.elevation, t.gainDb);
-            n.enabled = t.enabled;
-            if (t.clips != null) n.clips = new java.util.ArrayList<Clip>(t.clips);
-            c.taps.add(n);
+            c.taps.add(t.copy());
         }
         return c;
     }

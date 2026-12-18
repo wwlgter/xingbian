@@ -318,8 +318,10 @@ private fun describeSteps(preset: Presets.Preset, spatial: SpatialSpec?): List<S
         Spec.Mode.AUDIO -> {
             if (preset.id == "audio-best") {
                 out.add("能直接提取就流复制，不重编码；否则无损转 FLAC")
+                out.add("AAC/ALAC 音轨会原样保存为 .m4a；要 .mp3 请选「MP3 高音质 320k」预设")
                 out.add("保留元数据与封面（格式支持时）")
                 out.add("不降噪、不改声道/采样率、不归一响度")
+                if (spatial != null) out.add("原样提取不能叠加 3D 声场；要 3D 请换 MP3/FLAC 预设")
                 return out
             }
             if (spec.sampleRate == 0) out.add("采样率跟源保持一致")

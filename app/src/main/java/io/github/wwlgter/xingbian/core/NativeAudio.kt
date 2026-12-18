@@ -13,32 +13,55 @@ class NativeAudio : AutoCloseable {
     fun loadPcm16(path: String): Boolean = nativeLoad16(handle, path)
     fun setHrtfDir(dir: String): Boolean = nativeSetHrtfDir(handle, dir)
 
-    fun setTimeline(spec: SpatialSpec, masterGainDb: Float) {
+    fun setTimeline(spec: SpatialSpec, masterGainDb: Float, bassDb: Float = 0f, trebleDb: Float = 0f) {
         val taps = spec.taps
-        nativeSetTapCount(handle, taps.size)
-        taps.forEachIndexed { i, t ->
+        val n = minOf(taps.size, 24)
+        val az = FloatArray(n)
+        val el = FloatArray(n)
+        val delay = IntArray(n)
+        val gain = FloatArray(n)
+        val channel = IntArray(n)
+        val enabled = IntArray(n)
+        val clipCount = IntArray(n)
+        val clipStart = ArrayList<Double>()
+        val clipEnd = ArrayList<Double>()
+        val clipAt = ArrayList<Double>()
+        val clipGain = ArrayList<Float>()
+        val clipFadeIn = ArrayList<Float>()
+        val clipFadeOut = ArrayList<Float>()
+        for (i in 0 until n) {
+            val t = taps[i]
+            az[i] = t.azimuth.toFloat()
+            el[i] = t.elevation.toFloat()
+            delay[i] = t.delayMs
+            gain[i] = t.gainDb.toFloat()
             val ch = when (t.channel) {
                 SpatialSpec.Channel.LEFT -> 0
                 SpatialSpec.Channel.RIGHT -> 1
                 else -> 2
             }
-            nativeSetTap(handle, i, t.azimuth.toFloat(), t.elevation.toFloat(),
-                t.delayMs, t.gainDb.toFloat(), ch, t.enabled)
+            channel[i] = ch
+            enabled[i] = if (t.enabled) 1 else 0
             val clips = t.clips
             if (clips != null && clips.isNotEmpty()) {
-                val n = minOf(clips.size, 64)
-                nativeSetClipCount(handle, i, n)
-                for (j in 0 until n) {
+                val m = minOf(clips.size, 64)
+                clipCount[i] = m
+                for (j in 0 until m) {
                     val c = clips[j]
-                    nativeSetClip(handle, i, j, c.srcStart, c.srcEnd, c.at)
+                    clipStart.add(c.srcStart)
+                    clipEnd.add(c.srcEnd)
+                    clipAt.add(c.at)
+                    clipGain.add(c.gainDb.toFloat())
+                    clipFadeIn.add(c.fadeIn.toFloat())
+                    clipFadeOut.add(c.fadeOut.toFloat())
                 }
-            } else {
-                nativeSetClipCount(handle, i, 0)
             }
         }
-        nativeSetRotation(handle, spec.rotationDegPerSec.toFloat())
-        nativeSetBinaural(handle, spec.binaural)
-        nativeSetMasterGain(handle, masterGainDb)
+        nativeSetTimeline(handle, n, az, el, delay, gain, channel, enabled, clipCount,
+            clipStart.toDoubleArray(), clipEnd.toDoubleArray(), clipAt.toDoubleArray(),
+            clipGain.toFloatArray(), clipFadeIn.toFloatArray(), clipFadeOut.toFloatArray(),
+            clipStart.size, spec.rotationDegPerSec.toFloat(), if (spec.binaural) 1 else 0,
+            masterGainDb, bassDb, trebleDb)
     }
 
     fun seek(ms: Long) = nativeSeek(handle, ms)
@@ -47,6 +70,7 @@ class NativeAudio : AutoCloseable {
     fun stop() { nativeStop(handle) }
     fun isPlaying(): Boolean = nativeIsPlaying(handle)
     fun positionMs(): Long = nativePositionMs(handle)
+    fun lastErrorCode(): Int = if (handle != 0L) nativeLastError(handle) else 0
 
     override fun close() {
         if (handle != 0L) {
@@ -71,6 +95,13 @@ class NativeAudio : AutoCloseable {
         @JvmStatic external fun nativeSetRotation(h: Long, degPerSec: Float)
         @JvmStatic external fun nativeSetBinaural(h: Long, b: Boolean)
         @JvmStatic external fun nativeSetMasterGain(h: Long, db: Float)
+        @JvmStatic external fun nativeSetTimeline(h: Long, tapCount: Int,
+            az: FloatArray, el: FloatArray, delay: IntArray, gain: FloatArray,
+            channel: IntArray, enabled: IntArray, clipCount: IntArray,
+            clipStart: DoubleArray, clipEnd: DoubleArray, clipAt: DoubleArray,
+            clipGain: FloatArray, clipFadeIn: FloatArray, clipFadeOut: FloatArray,
+            clipTotal: Int, rotation: Float, binaural: Int, masterGainDb: Float,
+            bassDb: Float, trebleDb: Float)
         @JvmStatic external fun nativeSeek(h: Long, ms: Long)
         @JvmStatic external fun nativePause(h: Long)
         @JvmStatic external fun nativeStart(h: Long): Boolean
@@ -78,5 +109,6 @@ class NativeAudio : AutoCloseable {
         @JvmStatic external fun nativeRelease(h: Long)
         @JvmStatic external fun nativeIsPlaying(h: Long): Boolean
         @JvmStatic external fun nativePositionMs(h: Long): Long
+        @JvmStatic external fun nativeLastError(h: Long): Int
     }
 }

@@ -99,7 +99,7 @@ public final class FfmpegArgs {
         }
 
         if (!spatial && !hasSegments) {
-            List<String> filters = audioFilterChain(s);
+            List<String> filters = audioChainWithLoudnorm(s);
             if (!filters.isEmpty()) {
                 a.add("-af");
                 a.add(join(filters, ","));
@@ -144,8 +144,9 @@ public final class FfmpegArgs {
     private static boolean coverWanted(Spec s) {
         if (s.info == null || s.info.coverStreamIndex < 0) return false;
         String ext = ext(s.output);
+        // Ogg/Opus 不支持 attached_pic 流（强行映射会让封装失败）；其他容器可以
         return "mp3".equals(ext) || "m4a".equals(ext) || "mp4".equals(ext)
-                || "flac".equals(ext) || "ogg".equals(ext) || "opus".equals(ext);
+                || "flac".equals(ext);
     }
 
     /** 封面（attached_pic）只在音频模式、目标容器支持时按原样复制，不进主视频流。 */
@@ -240,6 +241,17 @@ public final class FfmpegArgs {
                           .append("atrim=start=").append(sec(c.srcStart))
                           .append(":end=").append(sec(c.srcEnd))
                           .append(",asetpts=PTS-STARTPTS");
+                        if (c.gainDb != 0) {
+                            fc.append(",volume=").append(num(c.gainDb, 2)).append("dB");
+                        }
+                        if (c.fadeIn > 0) {
+                            fc.append(",afade=t=in:st=0:d=").append(num(c.fadeIn, 3));
+                        }
+                        if (c.fadeOut > 0) {
+                            double st = Math.max(0, (c.srcEnd - c.srcStart) - c.fadeOut);
+                            fc.append(",afade=t=out:st=").append(num(st, 3))
+                              .append(":d=").append(num(c.fadeOut, 3));
+                        }
                         if (c.at > 0) {
                             fc.append(",adelay=").append(String.valueOf((long) Math.round(c.at * 1000.0))).append(":all=1");
                         }
@@ -265,7 +277,9 @@ public final class FfmpegArgs {
                     // 单声道复制成双声道，再用 2 声道 HRIR 卷积 → 左右耳各一路
                     fc.append("[").append(tapLabel).append("]").append(tap)
                       .append(",pan=stereo|c0=c0|c1=c0[sp_d").append(i).append("];");
-                    fc.append("[").append(irInput).append(":a]aresample=").append(rate)
+                    // HRIR 按能量归一（左右耳同一增益，ILD 不变），否则不同方位响度差 5~9 dB
+                    fc.append("[").append(irInput).append(":a]volume=").append(num(e.unitGain, 4))
+                      .append(",aresample=").append(rate)
                       .append("[sp_ir").append(i).append("];");
                     fc.append("[sp_d").append(i).append("][sp_ir").append(i).append("]afir=gtype=none[sp_o").append(i).append("];");
                     irInput++;
@@ -282,6 +296,18 @@ public final class FfmpegArgs {
 
             // 混在一起
             for (int i = 0; i < n; i++) fc.append("[sp_o").append(i).append("]");
+            // 同一声道来源的多条声源按能量留余量：4 条 BOTH 同源 0dB 不再直接顶到 +12dB。
+            // 左/右不同声道（如双耳环绕预设）是独立素材，不互相衰减。
+            // 只衰减不放大，最后还有 limiter 兜底。
+            double leftSq = 0, rightSq = 0, bothSq = 0;
+            for (SpatialSpec.Tap t : taps) {
+                double g = Math.pow(10.0, t.gainDb / 20.0);
+                if (t.channel == SpatialSpec.Channel.LEFT) leftSq += g * g;
+                else if (t.channel == SpatialSpec.Channel.RIGHT) rightSq += g * g;
+                else bothSq += g * g;
+            }
+            double maxSq = Math.max(leftSq, Math.max(rightSq, bothSq));
+            double headroom = maxSq > 1.0 ? 1.0 / Math.sqrt(maxSq) : 1.0;
             if (n == 1) {
                 fc.append("anull[sp_mix];");
             } else {
@@ -297,8 +323,20 @@ public final class FfmpegArgs {
                 fc.append("[sp_mix]aeval='").append(expr).append("'[sp_rot];");
                 cur = "sp_rot";
             }
+            if (headroom < 0.9999) {
+                fc.append("[").append(cur).append("]volume=").append(num(headroom, 4))
+                  .append("[sp_hr];");
+                cur = "sp_hr";
+            }
+            if (s.loudnorm) {
+                // 响度归一必须在多轨混音之后，否则多声源叠加会把目标顶偏
+                fc.append("[").append(cur).append("]loudnorm=I=")
+                  .append(num(s.targetLufs, 1)).append(":TP=").append(num(s.truePeak, 2))
+                  .append(":LRA=11,aresample=").append(rate).append("[sp_ln];");
+                cur = "sp_ln";
+            }
 
-            fc.append("[").append(cur).append("]alimiter=limit=0.95[spout];");
+            fc.append("[").append(cur).append("]alimiter=limit=0.95:level=0:latency=1[spout];");
 
             a.add("-filter_complex");
             a.add(fc.toString());
@@ -306,7 +344,7 @@ public final class FfmpegArgs {
             a.add("[spout]");
         } else {
             // ---- 2b. 只有片段拼接：拼完照常走滤镜链 ----
-            List<String> chain = audioFilterChain(s);
+            List<String> chain = audioChainWithLoudnorm(s);
             if (chain.isEmpty()) chain.add("anull");
             fc.append("[").append(srcLabel).append("]").append(join(chain, ",")).append("[xout];");
             a.add("-filter_complex");
@@ -356,21 +394,12 @@ public final class FfmpegArgs {
                 // 加宽会让左右在单声道下互相抵消，实测整段掉 10.3 dB。
                 // 用户听到的会是「怎么变小声了」而不是「变宽了」，必须补回来。
                 f.add("volume=" + SURROUND_COMP[s.surround] + "dB");
-                f.add("alimiter=limit=0.95");
+                f.add("alimiter=limit=0.95:level=0:latency=1");
             }
             // 早期反射。耳机靠左右差判断宽度，手机外放只有一只喇叭，
             // 只能靠残响——实测尾巴 -14 ~ -16 dB，外放也听得出「空间变大」。
             f.add(SURROUND_ECHO[s.surround]);
             f.add("aformat=channel_layouts=stereo");
-        }
-
-        int loudRate = 0;
-        if (s.loudnorm) {
-            f.add("loudnorm=I=" + num(s.targetLufs, 1) + ":TP=" + num(s.truePeak, 2) + ":LRA=11");
-            // loudnorm 是 192k 内部处理、动态模式按 192k 输出，必须在链尾把它收回来，
-            // 否则 flac/pcm 会变成 192k、aac 变成 96k（实测 6.1.1 的行为）。
-            loudRate = effectiveRate(s);
-            f.add("aresample=" + loudRate);
         }
 
         if (s.bassDb != 0) {
@@ -398,6 +427,20 @@ public final class FfmpegArgs {
                 f.add("afade=t=out:st=" + num(st, 3) + ":d=" + num(s.fadeOut, 3));
             }
             // 拿不到时长就整条省略，不给错的时间
+        }
+        return f;
+    }
+
+    /**
+     * 普通音频滤镜链 + 响度归一（放在所有电平/音色处理之后）。
+     * loudnorm 是 192k 内部处理、动态模式按 192k 输出，必须在链尾把它收回来，
+     * 否则 flac/pcm 会变成 192k、aac 变成 96k（实测 6.1.1 的行为）。
+     */
+    static List<String> audioChainWithLoudnorm(Spec s) {
+        List<String> f = audioFilterChain(s);
+        if (s.loudnorm) {
+            f.add("loudnorm=I=" + num(s.targetLufs, 1) + ":TP=" + num(s.truePeak, 2) + ":LRA=11");
+            f.add("aresample=" + effectiveRate(s));
         }
         return f;
     }
@@ -447,6 +490,12 @@ public final class FfmpegArgs {
         a.add("-map");
         a.add("0");
         a.add("-dn");
+        String outExt = ext(s.output);
+        if (isMp4Family(outExt)) {
+            // MP4/MOV 装不下字体附件；MKV 里的 ttf 会让整个转换在封装阶段失败
+            a.add("-map");
+            a.add("-0:t");
+        }
 
         boolean vcopy = "copy".equals(s.videoCodec);
         if (vcopy) {
@@ -460,16 +509,14 @@ public final class FfmpegArgs {
             if (s.scaleHeight > 0) {
                 vf.add("scale=-2:" + s.scaleHeight);
             }
-            if (!vf.isEmpty()) {
-                a.add("-vf");
-                a.add(join(vf, ","));
-            }
             // 宽高是奇数时 x264/x265 会直接失败（实测 "height not divisible by 2"），
             // 需要 MediaInfo 才判断得了；没有 MediaInfo 就只能交给 ffmpeg 报错
             if (s.info != null && s.scaleHeight == 0
-                    && (s.info.width % 2 != 0 || s.info.height % 2 != 0)) {
-                vf.clear();
+                    && oddAfterRotate(s.info.width, s.info.height, s.rotate)) {
                 vf.add("scale=trunc(iw/2)*2:trunc(ih/2)*2");
+            }
+            // 所有 -vf 必须合成一条；以前这里会重复 add("-vf")，前一条被丢掉
+            if (!vf.isEmpty()) {
                 a.add("-vf");
                 a.add(join(vf, ","));
             }
@@ -502,6 +549,14 @@ public final class FfmpegArgs {
                 a.add("-r");
                 a.add(String.valueOf(s.fps));
             }
+        }
+        boolean hevcOut = "libx265".equals(s.videoCodec)
+                || ("copy".equals(s.videoCodec) && s.info != null
+                    && "hevc".equals(s.info.videoCodec));
+        if (hevcOut && isMp4Family(outExt)) {
+            // MP4 里 HEVC 默认写成 hev1，iOS/QuickTime/部分播放器不认；hvc1 才通用
+            a.add("-tag:v");
+            a.add("hvc1");
         }
 
         // 音频
@@ -537,7 +592,7 @@ public final class FfmpegArgs {
             audioOnly.surround = s.surround;
             audioOnly.gainDb = s.gainDb;
             audioOnly.info = s.info;
-            List<String> filters = audioFilterChain(audioOnly);
+            List<String> filters = audioChainWithLoudnorm(audioOnly);
             if (!filters.isEmpty()) {
                 a.add("-af");
                 a.add(join(filters, ","));
@@ -569,7 +624,7 @@ public final class FfmpegArgs {
 
         // 字幕：mkv/源里常有 subrip，直接 copy 进 mp4 会失败（实测 rc=234），
         // 按容器转换；没有字幕流时 -c:s 是空操作（实测不报错）
-        String ext = ext(s.output);
+        String ext = outExt;
         if ("mp4".equals(ext) || "m4v".equals(ext) || "mov".equals(ext)) {
             a.add("-c:s");
             a.add("mov_text");
@@ -628,10 +683,20 @@ public final class FfmpegArgs {
         a.add("-map");
         a.add("0");
         a.add("-dn");
+        String outExt = ext(s.output);
+        if (isMp4Family(outExt)) {
+            a.add("-map");
+            a.add("-0:t");
+        }
         a.add("-c");
         a.add("copy");
+        if (isMp4Family(outExt) && s.info != null
+                && "hevc".equals(s.info.videoCodec)) {
+            a.add("-tag:v");
+            a.add("hvc1");
+        }
         // 字幕：纯 copy 进 mp4 会被 subrip 顶掉（实测 rc=234）
-        String ext = ext(s.output);
+        String ext = outExt;
         if ("mp4".equals(ext) || "m4v".equals(ext) || "mov".equals(ext)) {
             a.add("-c:s");
             a.add("mov_text");
@@ -675,6 +740,18 @@ public final class FfmpegArgs {
             a.add("-movflags");
             a.add("+faststart");
         }
+    }
+
+    /** 旋转 90/270 会交换宽高，判断输出是否还是奇数。 */
+    private static boolean oddAfterRotate(int w, int h, int rotate) {
+        if (rotate == 90 || rotate == 270) {
+            int t = w; w = h; h = t;
+        }
+        return (w % 2 != 0) || (h % 2 != 0);
+    }
+
+    private static boolean isMp4Family(String ext) {
+        return "mp4".equals(ext) || "m4v".equals(ext) || "mov".equals(ext);
     }
 
     // ------------------------------------------------------------------
@@ -760,6 +837,9 @@ public final class FfmpegArgs {
         if (isEmpty(s.audioCodec)) {
             throw new IllegalArgumentException("AUDIO 模式必须指定 audioCodec");
         }
+        if (s.info != null && !s.info.hasAudio) {
+            throw new IllegalArgumentException("这个文件没有音轨，不能转换音频");
+        }
         if (!AUDIO_CODECS.contains(s.audioCodec)) {
             throw new IllegalArgumentException("不支持的音频编码器：" + s.audioCodec
                     + "（可选 " + join(AUDIO_CODECS, " / ") + "）");
@@ -830,9 +910,16 @@ public final class FfmpegArgs {
                 throw new IllegalArgumentException("空间声场里没有启用的声轨");
             }
             for (SpatialSpec.Tap tap : s.spatial.enabledTaps()) {
+                if (tap.gainDb < -60 || tap.gainDb > 12) {
+                    throw new IllegalArgumentException("声源音量必须在 -60..+12 dB 之间，现在是 " + tap.gainDb);
+                }
                 if (tap.clips == null) continue;
                 if (tap.clips.isEmpty()) {
                     throw new IllegalArgumentException("声轨的片段列表是空的");
+                }
+                if (tap.clips.size() > 64) {
+                    throw new IllegalArgumentException("每轨最多 64 个片段（实时引擎的上限），现在有 "
+                            + tap.clips.size());
                 }
                 for (Clip c : tap.clips) {
                     if (!(c.srcStart >= 0) || !(c.srcEnd > c.srcStart)) {
@@ -843,6 +930,16 @@ public final class FfmpegArgs {
                     }
                     if (s.info != null && s.info.duration > 0 && c.srcEnd > s.info.duration + 0.05) {
                         throw new IllegalArgumentException("片段超出音频长度：" + c.srcEnd + " > " + s.info.duration);
+                    }
+                    if (c.gainDb < -60 || c.gainDb > 12) {
+                        throw new IllegalArgumentException("片段音量必须在 -60..+12 dB 之间，现在是 " + c.gainDb);
+                    }
+                    if (c.fadeIn < 0 || c.fadeOut < 0) {
+                        throw new IllegalArgumentException("片段淡入淡出不能是负数");
+                    }
+                    if (c.fadeIn + c.fadeOut > (c.srcEnd - c.srcStart) + 1e-6) {
+                        throw new IllegalArgumentException("片段淡入+淡出超过片段长度："
+                                + c.fadeIn + "+" + c.fadeOut + " > " + (c.srcEnd - c.srcStart));
                     }
                 }
             }

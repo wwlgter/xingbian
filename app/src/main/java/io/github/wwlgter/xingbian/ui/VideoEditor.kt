@@ -1,5 +1,6 @@
 package io.github.wwlgter.xingbian.ui
 
+import androidx.activity.compose.BackHandler
 import io.github.wwlgter.xingbian.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,6 +13,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +81,9 @@ fun VideoEditor(
     var gainDb by remember { mutableDoubleStateOf(0.0) }
     var rotate by remember { mutableIntStateOf(0) }
     var err by remember { mutableStateOf("") }
+    var audioMenu by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = !audioMenu) { onClose() }
 
     val duration = info?.duration ?: 0.0
 
@@ -107,9 +113,17 @@ fun VideoEditor(
             s.rotate = rotate
             if (mute) s.mute = true
             else {
-                // VP9 要写 webm，webm 只收 opus 音轨；aac 会被封装阶段拒绝
-                s.audioCodec = if (codec == 2) "libopus" else "aac"
-                s.bitrateKbps = 128
+                // VP9 写 webm，只收 opus；MP4 优先复制源音轨（不重编码），
+                // 调了音量或源音轨不适合 MP4 时才重编码。
+                val srcAudio = mi.audioCodec?.lowercase() ?: ""
+                val canCopyInMp4 = srcAudio == "aac" || srcAudio == "alac"
+                        || srcAudio == "mp3" || srcAudio == "ac3" || srcAudio == "eac3"
+                when {
+                    codec == 2 -> { s.audioCodec = "libopus"; s.bitrateKbps = 192 }
+                    abs(gainDb) > 0.01 -> { s.audioCodec = "aac"; s.bitrateKbps = 256 }
+                    srcAudio.isEmpty() || canCopyInMp4 -> { s.audioCodec = "copy" }
+                    else -> { s.audioCodec = "aac"; s.bitrateKbps = 256 }
+                }
                 if (abs(gainDb) > 0.01) s.gainDb = gainDb
             }
         }
@@ -121,15 +135,39 @@ fun VideoEditor(
         return s
     }
 
-    fun extractAudio() {
+    fun extractAudio(mode: Int) {
+        val mi = info ?: return
+        if (!mi.hasAudio) {
+            Toast.makeText(ctx, "这个视频没有音轨", Toast.LENGTH_SHORT).show()
+            return
+        }
         val prefs = Prefs(ctx)
         val dir = prefs.resolvedOutDir(ctx)
         if (!dir.exists()) dir.mkdirs()
         val base = displayName.substringBeforeLast('.').ifEmpty { "video" } + "-音频"
-        val out = Fs.unique(dir, base + ".mp3", false)
+        val srcCodec = mi.audioCodec?.lowercase() ?: ""
+        val copyExt = when (srcCodec) {
+            "aac", "alac" -> ".m4a"
+            "mp3" -> ".mp3"
+            "flac" -> ".flac"
+            "opus" -> ".opus"
+            "vorbis" -> ".ogg"
+            "pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le", "pcm_f64le" -> ".wav"
+            else -> null
+        }
+        val ext = when (mode) {
+            0 -> copyExt ?: ".flac"
+            1 -> ".flac"
+            else -> ".mp3"
+        }
+        val out = Fs.unique(dir, base + ext, false)
         val a = Spec.audio(path, out.absolutePath)
-        a.audioCodec = "libmp3lame"
-        a.bitrateKbps = 192
+        a.audioCodec = when (mode) {
+            0 -> if (copyExt != null) "copy" else "flac"
+            1 -> "flac"
+            else -> "libmp3lame"
+        }
+        a.bitrateKbps = if (mode == 2) 192 else 0
         a.trimStart = trimStart
         a.trimEnd = trimEnd
         a.info = info
@@ -231,7 +269,7 @@ fun VideoEditor(
                         "${info!!.width}×${info!!.height} · ${"%.2f".format(info!!.fps)} fps · ${vfmt(duration)}",
                         style = T11, modifier = Modifier.weight(1f)
                     )
-                    VToggle("提取音频", false) { extractAudio() }
+                    VToggle("提取音频", false) { audioMenu = true }
                     Spacer(Modifier.width(6.dp))
                     VToggle("截一帧", false) { snapFrame() }
                 }
@@ -365,6 +403,37 @@ fun VideoEditor(
                     Text("导出", style = T15.copy(color = OnAccent, fontWeight = FontWeight.Bold))
                 }
             }
+        }
+
+        if (audioMenu) {
+            AlertDialog(
+                onDismissRequest = { audioMenu = false },
+                title = { Text("提取音频") },
+                text = {
+                    Column {
+                        listOf(
+                            0 to "原样提取（最高质量，AAC/ALAC 仍是 .m4a）",
+                            1 to "无损 FLAC",
+                            2 to "MP3 192k（有损）"
+                        ).forEach { (mode, label) ->
+                            Text(
+                                label,
+                                style = T15,
+                                modifier = Modifier.fillMaxWidth()
+                                    .clickable { audioMenu = false; extractAudio(mode) }
+                                    .padding(vertical = 10.dp)
+                            )
+                        }
+                        Text(
+                            "要 MP3 请选第三项；「原样提取」不会把 AAC 转成 MP3。",
+                            style = T11, modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { audioMenu = false }) { Text("取消") }
+                }
+            )
         }
     }
 }

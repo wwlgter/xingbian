@@ -1,6 +1,7 @@
 package io.github.wwlgter.xingbian.ui
 
 import io.github.wwlgter.xingbian.R
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -16,9 +17,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +47,7 @@ import io.github.wwlgter.xingbian.core.Prefs
 import io.github.wwlgter.xingbian.core.Queue
 import io.github.wwlgter.xingbian.core.Task
 import io.github.wwlgter.xingbian.engine.Clip
+import io.github.wwlgter.xingbian.engine.FfmpegArgs
 import io.github.wwlgter.xingbian.engine.MediaInfo
 import io.github.wwlgter.xingbian.engine.Probe
 import io.github.wwlgter.xingbian.engine.SpatialSpec
@@ -53,15 +57,37 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** 时间轴上的一个片段：源 [srcStart, srcEnd] 秒，放在时间轴 at 秒。 */
-private data class TClip(val srcStart: Double, val srcEnd: Double, val at: Double) {
+private data class TClip(
+    val srcStart: Double,
+    val srcEnd: Double,
+    val at: Double,
+    val gainDb: Double = 0.0,
+    val fadeIn: Double = 0.0,
+    val fadeOut: Double = 0.0
+) {
     val len: Double get() = srcEnd - srcStart
+
+    /** 裁剪/分割后把淡入淡出收到片段长度以内。 */
+    fun normalized(): TClip {
+        val l = max(0.0, srcEnd - srcStart)
+        var fi = fadeIn.coerceIn(0.0, l)
+        var fo = fadeOut.coerceIn(0.0, l)
+        if (fi + fo > l && fi + fo > 1e-9) {
+            val s = l / (fi + fo)
+            fi *= s
+            fo *= s
+        }
+        return if (fi == fadeIn && fo == fadeOut) this else copy(fadeIn = fi, fadeOut = fo)
+    }
 }
 
 /** 一条声轨：片段 + 声道 + 音量 + 3D 方位/仰角。 */
@@ -82,10 +108,12 @@ private data class Project(
     val trebleDb: Int = 0,
     val denoise: Boolean = false,
     val loudnorm: Boolean = false,
-    val rotation: Double = 0.0
+    val rotation: Double = 0.0,
+    val binaural: Boolean = true
 )
 
 private const val MAX_TRACKS = 24
+private const val MAX_CLIPS = 64
 
 private fun totalDur(p: Project): Double {
     var t = 0.0
@@ -98,12 +126,14 @@ private fun totalDur(p: Project): Double {
 
 private fun Project.toSpatial(): SpatialSpec {
     val sp = SpatialSpec()
-    sp.binaural = true
+    sp.binaural = binaural
     sp.rotationDegPerSec = rotation
     for (tr in tracks) {
         val t = SpatialSpec.Tap(tr.channel, 0, tr.az, tr.el, tr.gainDb)
         t.enabled = tr.enabled
-        t.clips = tr.clips.map { Clip(it.srcStart, it.srcEnd, it.at) }
+        t.clips = tr.clips.map {
+            Clip(it.srcStart, it.srcEnd, it.at, it.gainDb, it.fadeIn, it.fadeOut)
+        }
         sp.taps.add(t)
     }
     return sp
@@ -111,14 +141,18 @@ private fun Project.toSpatial(): SpatialSpec {
 
 private fun spatialToProject(sp: SpatialSpec, base: Project, duration: Double): Project {
     val tracks = sp.taps.map { t ->
-        val clips = t.clips?.map { TClip(it.srcStart, it.srcEnd, it.at) }.orEmpty()
-            .ifEmpty { listOf(TClip(0.0, duration, 0.0)) }
+        val clips = t.clips?.map {
+            TClip(it.srcStart, it.srcEnd, it.at, it.gainDb, it.fadeIn, it.fadeOut).normalized()
+        }.orEmpty()
+            .ifEmpty {
+                listOf(TClip(0.0, duration, if (t.delayMs > 0) t.delayMs / 1000.0 else 0.0))
+            }
         TTrack(
             clips = clips, channel = t.channel, gainDb = t.gainDb,
             az = t.azimuth, el = t.elevation, enabled = t.enabled
         )
     }
-    return base.copy(tracks = tracks, rotation = sp.rotationDegPerSec)
+    return base.copy(tracks = tracks, rotation = sp.rotationDegPerSec, binaural = sp.binaural)
 }
 
 /** 抽波形：整条源压成 600 个峰值（够画多轨小波形，内存很小）。 */
@@ -130,26 +164,38 @@ private fun computePeaks(ctx: android.content.Context, path: String, buckets: In
     )
     val s = try { FFmpegKit.executeWithArguments(args) } catch (e: Exception) { return null }
     if (!ReturnCode.isSuccess(s.returnCode) || !raw.isFile) { raw.delete(); return null }
-    val bytes = runCatching { raw.readBytes() }.getOrNull()
-    raw.delete()
-    if (bytes == null) return null
-    val n = bytes.size / 2
-    if (n <= 0) return null
+    val total = raw.length()
+    val n = total / 2
+    if (n <= 0) { raw.delete(); return null }
     val out = FloatArray(buckets)
-    for (b in 0 until buckets) {
-        val from = (n.toLong() * b / buckets).toInt()
-        val to = max(from + 1, (n.toLong() * (b + 1) / buckets).toInt())
-        var mx = 0
-        var i = from
-        while (i < to && i < n) {
-            val lo = bytes[i * 2].toInt() and 0xff
-            val hi = bytes[i * 2 + 1].toInt()
-            val sv = ((hi shl 8) or lo).toShort().toInt()
-            val av = if (sv < 0) -sv else sv
-            if (av > mx) mx = av
-            i++
+    try {
+        RandomAccessFile(raw, "r").use { raf ->
+            val buf = ByteArray(64 * 1024)
+            for (b in 0 until buckets) {
+                val from = n * b / buckets
+                val to = n * (b + 1) / buckets
+                var left = (to - from).toInt()
+                var mx = 0
+                if (left > 0) raf.seek(from * 2)
+                while (left > 0) {
+                    val want = min(left, buf.size / 2)
+                    raf.readFully(buf, 0, want * 2)
+                    var i = 0
+                    while (i < want * 2) {
+                        val sv = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xff)).toShort().toInt()
+                        val av = if (sv < 0) -sv else sv
+                        if (av > mx) mx = av
+                        i += 2
+                    }
+                    left -= want
+                }
+                out[b] = (mx / 32767f).coerceIn(0f, 1f)
+            }
         }
-        out[b] = (mx / 32767f).coerceIn(0f, 1f)
+    } catch (e: Exception) {
+        return null
+    } finally {
+        raw.delete()
     }
     return out
 }
@@ -191,14 +237,18 @@ fun AudioEditor(
     var playState by remember { mutableIntStateOf(0) }
     var fallback by remember { mutableStateOf(false) }
     val alive = remember { AtomicBoolean(true) }
-    var fmt by remember { mutableIntStateOf(0) }
+    val playToken = remember { AtomicInteger(0) }
+    var fmt by remember { mutableIntStateOf(2) }
     var showFx by remember { mutableStateOf(false) }
     var showSpatial by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf("") }
+    var modeHint by remember { mutableStateOf("") }
+    var showExit by remember { mutableStateOf(false) }
     val hScroll = rememberScrollState()
 
     val duration = info?.duration ?: 0.0
     val total = totalDur(project)
+    val totalNow by rememberUpdatedState(total)
     // 吸附点：0、播放头、所有片段的两端；拖动时排除正在拖的片段自己
     val snapPoints = buildList {
         add(0.0)
@@ -223,11 +273,13 @@ fun AudioEditor(
         undoStack.clear(); redoStack.clear()
         selTrack = -1; selClip = -1; playhead = 0.0; pps = 40f
         loading = false
+        if (d > 0.0) Realtime.prewarm(ctx, path)
     }
 
     DisposableEffect(Unit) {
         onDispose {
             alive.set(false)
+            playToken.incrementAndGet()
             Preview.stop()
             Realtime.release()
         }
@@ -240,11 +292,25 @@ fun AudioEditor(
     }
 
     fun stopPlayback() {
-        if (playState != 0) {
+        playToken.incrementAndGet()
+        if (playState == 1) {
+            Realtime.cancel()
+        } else if (playState == 2 && !fallback) {
             Realtime.pause()
-            Preview.stop()
-            playState = 0
-            fallback = false
+        }
+        Preview.stop()
+        playState = 0
+        fallback = false
+        modeHint = ""
+    }
+
+    fun requestClose() {
+        if (undoStack.isNotEmpty()) {
+            stopPlayback()
+            showExit = true
+        } else {
+            stopPlayback()
+            onClose()
         }
     }
 
@@ -299,9 +365,15 @@ fun AudioEditor(
             err = "把播放头放在片段中间再分割"
             return
         }
+        if (project.tracks[selTrack].clips.size >= MAX_CLIPS) {
+            err = "每轨最多 $MAX_CLIPS 个片段"
+            return
+        }
         err = ""
-        val a = TClip(selClipObj.srcStart, selClipObj.srcStart + local, selClipObj.at)
-        val b = TClip(selClipObj.srcStart + local, selClipObj.srcEnd, t)
+        val a = TClip(selClipObj.srcStart, selClipObj.srcStart + local, selClipObj.at,
+            selClipObj.gainDb, selClipObj.fadeIn, 0.0).normalized()
+        val b = TClip(selClipObj.srcStart + local, selClipObj.srcEnd, t,
+            selClipObj.gainDb, 0.0, selClipObj.fadeOut).normalized()
         val tr = project.tracks[selTrack]
         val clips = tr.clips.toMutableList().also { it.removeAt(selClip); it.add(selClip, b); it.add(selClip, a) }
         commit(project.copy(tracks = project.tracks.toMutableList().also { it[selTrack] = tr.copy(clips = clips) }))
@@ -322,9 +394,13 @@ fun AudioEditor(
         err = ""
         val c = selClipObj
         val tr = project.tracks[selTrack]
+        if (tr.clips.size >= MAX_CLIPS) {
+            err = "每轨最多 $MAX_CLIPS 个片段"
+            return
+        }
         // 放到本轨最后，绝不压住下一段（以前放 at+len，拆完片段后正好叠在下一段上，看起来「没变化」）
         val endAt = tr.clips.maxOfOrNull { it.at + it.len } ?: 0.0
-        val copy = TClip(c.srcStart, c.srcEnd, maxOf(endAt, c.at + c.len))
+        val copy = c.copy(at = maxOf(endAt, c.at + c.len))
         val clips = (tr.clips + copy).sortedBy { it.at }
         commit(project.copy(tracks = project.tracks.toMutableList().also { it[selTrack] = tr.copy(clips = clips) }))
         selClip = clips.indexOf(copy).coerceAtLeast(0)
@@ -335,7 +411,7 @@ fun AudioEditor(
         val tr = selTrackObj ?: return
         if (project.tracks.size >= MAX_TRACKS) { err = "声轨太多了，最多 $MAX_TRACKS 条"; return }
         err = ""
-        val copy = tr
+        val copy = tr.copy(gainDb = (tr.gainDb - 6.0).coerceAtLeast(-24.0))
         val tracks = project.tracks.toMutableList().also { it.add(selTrack + 1, copy) }
         commit(project.copy(tracks = tracks))
         selTrack += 1
@@ -359,7 +435,7 @@ fun AudioEditor(
         if (duration <= 0.05) return
         if (project.tracks.size >= MAX_TRACKS) { err = "声轨太多了，最多 $MAX_TRACKS 条"; return }
         err = ""
-        val tr = TTrack(clips = listOf(TClip(0.0, duration, 0.0)))
+        val tr = TTrack(clips = listOf(TClip(0.0, duration, 0.0)), gainDb = -6.0)
         commit(project.copy(tracks = project.tracks + tr))
         selTrack = project.tracks.size - 1
         selClip = 0
@@ -368,9 +444,14 @@ fun AudioEditor(
     fun splitChannels() {
         val tr = selTrackObj ?: return
         if (tr.channel != SpatialSpec.Channel.BOTH) return
+        if (project.tracks.size + 1 > MAX_TRACKS) {
+            err = "声轨太多了，最多 $MAX_TRACKS 条"
+            return
+        }
         err = ""
-        val left = TTrack(tr.clips, SpatialSpec.Channel.LEFT, 0.0, 270.0, tr.el, tr.enabled)
-        val right = TTrack(tr.clips, SpatialSpec.Channel.RIGHT, 0.0, 90.0, tr.el, tr.enabled)
+        val g = (tr.gainDb - 6.0).coerceAtLeast(-24.0)
+        val left = TTrack(tr.clips, SpatialSpec.Channel.LEFT, g, 270.0, tr.el, tr.enabled)
+        val right = TTrack(tr.clips, SpatialSpec.Channel.RIGHT, g, 90.0, tr.el, tr.enabled)
         val tracks = project.tracks.toMutableList().also { it.removeAt(selTrack); it.add(selTrack, right); it.add(selTrack, left) }
         commit(project.copy(tracks = tracks))
         selClip = -1
@@ -395,36 +476,72 @@ fun AudioEditor(
     fun doPlay() {
         if (playState == 1) return
         if (playState == 2) {
-            // 暂停（Realtime 保持流和位置；fallback 直接停）
-            Realtime.pause()
-            if (fallback) Preview.stop()
-            playState = 0
-            fallback = false
+            stopPlayback()
             return
         }
         if (project.tracks.isEmpty() || total <= 0.05) { err = "时间轴是空的"; return }
-        val startMs = (playhead * 1000).toLong()
+        if (project.tracks.none { it.enabled }) { err = "所有声轨都已静音"; return }
+        var startMs = (playhead * 1000).toLong()
+        if (playhead >= total - 0.05) {
+            playhead = 0.0
+            startMs = 0L
+        }
         val specNow = project.toSpatial()
         val gainNow = project.gainDb.toFloat()
-        playState = 1; err = ""; fallback = false
+        val bassNow = project.bassDb.toFloat()
+        val trebleNow = project.trebleDb.toFloat()
+        val token = playToken.incrementAndGet()
+        playState = 1; err = ""; fallback = false; modeHint = ""
         Thread {
             val handler = android.os.Handler(android.os.Looper.getMainLooper())
-            val live = Realtime.start(ctx, path, specNow, gainNow, startMs)
+            val live = Realtime.start(ctx, path, specNow, gainNow, startMs, bassNow, trebleNow)
             if (live) {
-                handler.post { if (alive.get()) playState = 2 }
+                handler.post {
+                    if (!alive.get() || playToken.get() != token) return@post
+                    playState = 2
+                    modeHint = ""
+                }
             } else {
-                // 回退：整条渲染试听（没有时长上限，可能慢），不再是之前的前 60 秒
-                handler.post { if (alive.get()) err = "实时播放不可用，正在整段渲染试听…" }
+                if (!alive.get() || playToken.get() != token) return@Thread
+                val reason = Realtime.lastError
+                if (reason.startsWith("源音频解码失败") || reason.contains("PCM")
+                    || reason.contains("HRIR") || reason.contains("没有可播放")
+                    || reason == "已取消") {
+                    handler.post {
+                        if (alive.get() && playToken.get() == token) {
+                            playState = 0
+                            err = "试听失败：$reason"
+                        }
+                    }
+                    return@Thread
+                }
+                // 回退：整条渲染试听（没有时长上限，可能慢）
+                handler.post {
+                    if (alive.get() && playToken.get() == token) {
+                        err = "实时播放不可用（${reason.ifEmpty { "未知原因" }}），正在整段渲染试听…"
+                    }
+                }
                 val spec = buildSpec("")
                 val f = Preview.renderSpec(ctx, spec, seconds = 0)
                 handler.post {
-                    if (!alive.get()) return@post
+                    if (!alive.get() || playToken.get() != token) {
+                        f?.delete()
+                        return@post
+                    }
                     if (f == null) {
                         playState = 0; err = "试听失败"
                     } else {
                         fallback = true
-                        val ok = Preview.play(f) { playState = 0; fallback = false }
-                        if (ok) playState = 2 else { playState = 0; fallback = false; err = "播放失败" }
+                        modeHint = "渲染试听（非实时）：改动后请重新点播放"
+                        err = ""
+                        val ok = Preview.play(f) {
+                            if (playToken.get() == token) {
+                                playState = 0; fallback = false; modeHint = ""
+                            }
+                        }
+                        if (ok) playState = 2 else {
+                            playState = 0; fallback = false; modeHint = ""; err = "播放失败"
+                        }
                     }
                 }
             }
@@ -432,18 +549,27 @@ fun AudioEditor(
     }
 
     // 播放时让播放头跟着实时引擎走
-    LaunchedEffect(playState) {
+    LaunchedEffect(playState, fallback) {
         if (playState == 2) {
+            var started = false
+            var idle = 0
             while (true) {
-                val ms = if (fallback) Preview.positionMs().toLong() else Realtime.positionMs()
-                playhead = (ms / 1000.0).coerceIn(0.0, max(total, 0.01))
                 if (playState != 2) break
-                if (!fallback && !Realtime.isPlaying()) {
-                    // 播到结尾（或引擎停了）
-                    if (Realtime.positionMs() >= (total * 1000).toLong() - 120) {
-                        playhead = total
-                        playState = 0
-                        break
+                val ms = if (fallback) Preview.positionMs().toLong() else Realtime.positionMs()
+                playhead = (ms / 1000.0).coerceIn(0.0, max(totalNow, 0.01))
+                if (!fallback) {
+                    if (Realtime.isPlaying()) {
+                        started = true
+                        idle = 0
+                    } else {
+                        if (ms > 0) started = true
+                        idle++
+                        if (started || idle > 12) {
+                            val code = Realtime.lastErrorCode()
+                            if (code != 0) err = "音频流中断（$code）"
+                            playState = 0
+                            break
+                        }
                     }
                 }
                 delay(40)
@@ -451,10 +577,12 @@ fun AudioEditor(
         }
     }
 
-    // 播放中改工程（片段/音量/3D）立刻生效
-    LaunchedEffect(project) {
+    // 播放中改工程（片段/音量/3D/音色）立刻生效
+    LaunchedEffect(playState, fallback, project) {
         if (playState == 2 && !fallback) {
-            Realtime.update(project.toSpatial(), project.gainDb.toFloat())
+            delay(16)
+            Realtime.update(project.toSpatial(), project.gainDb.toFloat(),
+                project.bassDb.toFloat(), project.trebleDb.toFloat())
         }
     }
 
@@ -477,10 +605,18 @@ fun AudioEditor(
         val base = displayName.substringBeforeLast('.').ifEmpty { "audio" } + "-编辑"
         val out = Fs.unique(dir, base + ext, false)
         val spec = buildSpec(out.absolutePath)
+        try {
+            FfmpegArgs.build(spec)
+        } catch (e: IllegalArgumentException) {
+            err = e.message ?: "导出参数不合法"
+            return
+        }
         val task = Task(System.currentTimeMillis(), Item.ofFile(File(path)), out.name, out, spec, "编辑器")
         Queue.get(ctx).addAll(listOf(task))
         onExported()
     }
+
+    BackHandler(enabled = !showSpatial && !showExit) { requestClose() }
 
     Box(Modifier.fillMaxSize().background(Bg)) {
         Column(Modifier.fillMaxSize()) {
@@ -489,7 +625,7 @@ fun AudioEditor(
                 Modifier.fillMaxWidth().padding(start = 6.dp, end = 12.dp, top = 8.dp, bottom = 0.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onClose) {
+                IconButton(onClick = { requestClose() }) {
                     AppIcon(R.drawable.ic_arrow_left, "返回", size = 22.dp)
                 }
                 Text(
@@ -579,10 +715,14 @@ fun AudioEditor(
                             Box(Modifier.width(contentW.dp).height(contentH.dp)) {
                                 Column {
                                     Ruler(total, pps) { t ->
-                                        val tt = t.coerceIn(0.0, max(total, 0.0))
-                                        playhead = tt
-                                        if (playState == 2 && !fallback) {
-                                            Realtime.seek((tt * 1000).toLong())
+                                        if (fallback) {
+                                            modeHint = "渲染试听（非实时）不支持拖动进度"
+                                        } else {
+                                            val tt = t.coerceIn(0.0, max(total, 0.0))
+                                            playhead = tt
+                                            if (playState == 2) {
+                                                Realtime.seek((tt * 1000).toLong())
+                                            }
                                         }
                                     }
                                     project.tracks.forEachIndexed { ti, tr ->
@@ -618,6 +758,8 @@ fun AudioEditor(
                             ToolBtn("分割", R.drawable.ic_scissors) { splitAtPlayhead() }
                             ToolBtn("复制", R.drawable.ic_copy) { duplicateSelected() }
                             ToolBtn("删除", R.drawable.ic_trash) { deleteSelected() }
+                        }
+                        if (selTrackObj != null) {
                             ToolBtn(
                                 if (selTrackObj?.enabled == true) "静音" else "取消静音",
                                 if (selTrackObj?.enabled == true) R.drawable.ic_volume_2 else R.drawable.ic_volume_x
@@ -636,7 +778,7 @@ fun AudioEditor(
                             ToolBtn("复制声轨", R.drawable.ic_copy) { duplicateTrack() }
                         }
                         ToolBtn("3D", R.drawable.ic_rotate_3d) {
-                            if (playState == 2) { Realtime.pause(); playState = 0; fallback = false }
+                            stopPlayback()
                             showSpatial = true
                         }
                         ToolBtn(if (showFx) "收起效果" else "效果", R.drawable.ic_sliders_horizontal) { showFx = !showFx }
@@ -653,6 +795,10 @@ fun AudioEditor(
                             EdSlider("高音", project.trebleDb.toFloat(), -12f..12f, "%+d dB".format(project.trebleDb),
                                 onChange = { v -> live(project.copy(trebleDb = v.roundToInt())) },
                                 onChangeFinished = { endEdit() })
+                            Text(
+                                "低音/高音/整体音量实时生效；降噪/响度归一仅在导出时生效",
+                                style = T11, modifier = Modifier.padding(vertical = 2.dp)
+                            )
                             Row(Modifier.padding(top = 2.dp, bottom = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 ToolChip("降噪", project.denoise) { v ->
                                     commit(project.copy(denoise = v))
@@ -673,6 +819,38 @@ fun AudioEditor(
                                 }))
                             },
                             onChangeFinished = { endEdit() })
+                        if (tr.channel == SpatialSpec.Channel.BOTH) {
+                            Text(
+                                "双声道会先合并为单声道（反相素材会抵消）；需要左右独立请点「拆左右」",
+                                style = T11, modifier = Modifier.padding(bottom = 2.dp)
+                            )
+                        }
+                    }
+
+                    if (selClipObj != null) {
+                        val c = selClipObj
+                        val fadeMax = maxOf(0.01f, min(2.0, c.len).toFloat(), c.fadeIn.toFloat(), c.fadeOut.toFloat())
+                        EdSlider("片段音量", c.gainDb.toFloat(), -24f..6f, "%+.1f dB".format(c.gainDb),
+                            onChange = { v ->
+                                updateClip(selTrack, selClip) {
+                                    it.copy(gainDb = (Math.round(v * 10.0) / 10.0))
+                                }
+                            },
+                            onChangeFinished = { endEdit() })
+                        EdSlider("淡入", c.fadeIn.toFloat(), 0f..fadeMax, "%.2fs".format(c.fadeIn),
+                            onChange = { v ->
+                                updateClip(selTrack, selClip) {
+                                    it.copy(fadeIn = (Math.round(v * 100.0) / 100.0)).normalized()
+                                }
+                            },
+                            onChangeFinished = { endEdit() })
+                        EdSlider("淡出", c.fadeOut.toFloat(), 0f..fadeMax, "%.2fs".format(c.fadeOut),
+                            onChange = { v ->
+                                updateClip(selTrack, selClip) {
+                                    it.copy(fadeOut = (Math.round(v * 100.0) / 100.0)).normalized()
+                                }
+                            },
+                            onChangeFinished = { endEdit() })
                     }
 
                     Row(
@@ -686,6 +864,10 @@ fun AudioEditor(
                         }
                         Text("总长 ${fmtTime(total)}", style = T11, modifier = Modifier.padding(start = 4.dp))
                     }
+                    Text(
+                        "M4A/MP3 有损；FLAC（默认）/WAV 无损",
+                        style = T11, modifier = Modifier.padding(top = 2.dp)
+                    )
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         SecondaryButton(
@@ -706,7 +888,7 @@ fun AudioEditor(
                         )
                     }
                     Text(
-                        "实时试听：整条时间轴；改片段/音量/3D 立即生效；导出仍是整条",
+                        modeHint.ifEmpty { "实时试听：整条时间轴；改片段/音量/3D/低音高音 立即生效；导出仍是整条" },
                         style = T11, modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
                     )
                 }
@@ -718,6 +900,9 @@ fun AudioEditor(
                 SpatialEditor(
                     initial = project.toSpatial(),
                     previewPath = path,
+                    masterGainDb = project.gainDb.toFloat(),
+                    bassDb = project.bassDb.toFloat(),
+                    trebleDb = project.trebleDb.toFloat(),
                     onApply = { sp ->
                         if (sp != null) {
                             val next = spatialToProject(sp, project, duration)
@@ -728,6 +913,20 @@ fun AudioEditor(
                     onClose = { showSpatial = false }
                 )
             }
+        }
+
+        if (showExit) {
+            AlertDialog(
+                onDismissRequest = { showExit = false },
+                title = { Text("放弃修改？") },
+                text = { Text("返回后当前时间轴编辑会丢失。") },
+                confirmButton = {
+                    TextButton(onClick = { showExit = false; onClose() }) { Text("退出") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showExit = false }) { Text("继续编辑") }
+                }
+            )
         }
     }
 }
@@ -949,7 +1148,7 @@ private fun ClipBox(
                                 dragging = true
                                 base = latestClip
                                 others = latestOthers
-                                val edge = 20.dp.toPx()
+                                val edge = min(20.dp.toPx(), boxWidth / 3f)
                                 mode = when {
                                     downPos.x <= edge -> 1
                                     downPos.x >= boxWidth - edge -> 2
@@ -977,7 +1176,8 @@ private fun ClipBox(
                                     val snappedAt = snapTo(c.at + dd, pts, tol)
                                     dd += snappedAt - (c.at + dd)
                                     dd = dd.coerceAtLeast(minD).coerceAtMost(c.len - 0.1)
-                                    TClip(c.srcStart + dd, c.srcEnd, (c.at + dd).coerceAtLeast(0.0))
+                                    c.copy(srcStart = c.srcStart + dd,
+                                        at = (c.at + dd).coerceAtLeast(0.0)).normalized()
                                 }
                                 2 -> {
                                     // 拖右边：只改源终点，不能压到后一段或超出源长度
@@ -990,7 +1190,7 @@ private fun ClipBox(
                                     var end = (c.srcEnd + d).coerceIn(lower, upper)
                                     val snappedEdge = snapTo(c.at + (end - c.srcStart), pts, tol)
                                     end = (c.srcStart + (snappedEdge - c.at)).coerceIn(lower, upper)
-                                    TClip(c.srcStart, end, c.at)
+                                    c.copy(srcEnd = end).normalized()
                                 }
                                 else -> {
                                     val raw = (c.at + d).coerceAtLeast(0.0)
@@ -1003,7 +1203,7 @@ private fun ClipBox(
                                         dr <= tol -> rs
                                         else -> raw
                                     }
-                                    TClip(c.srcStart, c.srcEnd, freeAt(others, c.len, snapped.coerceAtLeast(0.0)))
+                                    c.copy(at = freeAt(others, c.len, snapped.coerceAtLeast(0.0))).normalized()
                                 }
                             }
                             latestDrag(nc)

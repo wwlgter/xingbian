@@ -884,7 +884,7 @@ public class EngineTest {
             eq(i.sampleRate, 22050, "采样率"); eq(i.channels, 1, "声道");
         }});
 
-        t("AUDIO 全链：降噪→响度→低音→环绕→增益→变速→淡入淡出", new Body() { public void run() throws Exception {
+        t("AUDIO 全链：降噪→环绕→低音→增益→变速→淡入淡出→响度", new Body() { public void run() throws Exception {
             String out = o("a_fullchain.mp3");
             Spec s = withInfo(Spec.audio(SRC, out));
             s.audioCodec = "libmp3lame"; s.bitrateKbps = 192;
@@ -898,9 +898,9 @@ public class EngineTest {
             String[] a = FfmpegArgs.build(s);
             String af = "";
             for (int i = 0; i < a.length - 1; i++) if (a[i].equals("-af")) af = a[i + 1];
-            // 顺序固定
-            // 环绕放在响度归一之前：归一要看到真正的输出，否则补偿增益会把目标响度顶偏
-            String[] order = {"afftdn", "haas", "aecho", "loudnorm", "bass", "volume", "atempo", "afade=t=in", "afade=t=out"};
+            // 顺序固定：响度归一必须放在所有电平处理之后，否则增益会把目标响度顶偏
+            String[] order = {"afftdn", "haas", "aecho", "bass", "volume", "atempo",
+                    "afade=t=in", "afade=t=out", "loudnorm", "aresample"};
             int prev = -1;
             for (String key : order) {
                 int at = af.indexOf(key);
@@ -1187,6 +1187,15 @@ public class EngineTest {
             eq(i.width, 320, "宽"); eq(i.height, 240, "高");
         }});
 
+        t("VIDEO 奇数宽高源 + 旋转 90° → 一条 -vf，输出 240x320", new Body() { public void run() throws Exception {
+            String out = o("v_odd_rot.mp4");
+            Spec s = withInfo(Spec.video(m("odd_321x241.mkv"), out));
+            s.videoCodec = "libx264"; s.crf = 30; s.audioCodec = null; s.rotate = 90;
+            ffmpeg(s, out); nonEmpty(out); decodeClean(out);
+            MediaInfo i = probe(out);
+            eq(i.width, 240, "宽"); eq(i.height, 320, "高");
+        }});
+
         t("VIDEO 带数据流（tmcd）不因 -dn 失败", new Body() { public void run() throws Exception {
             String out = o("v_tmcd.mp4");
             Spec s = Spec.video(m("with_timecode.mp4"), out);
@@ -1352,6 +1361,18 @@ public class EngineTest {
             check(!new File(out).exists() || new File(out).length() == 0,
                     "不该产出文件：" + out);
             check(r.err.contains("does not contain any stream"), "stderr 应说明没有流：" + tail(r.err, 300));
+        }});
+
+        t("错误：知道文件没有音轨时，引擎提前报中文错误", new Body() { public void run() throws Exception {
+            Spec s = Spec.audio(m("noaudio.mp4"), o("e_noaudio2.mp3"));
+            s.audioCodec = "libmp3lame"; s.bitrateKbps = 192;
+            s.info = probe(m("noaudio.mp4"));
+            try {
+                FfmpegArgs.build(s);
+                throw new AssertionError("应该报错");
+            } catch (IllegalArgumentException e) {
+                check(e.getMessage().contains("没有音轨"), "错误应说明没有音轨：" + e.getMessage());
+            }
         }});
 
         expectIAE("错误：opus + 44100 采样率", cfg(Spec.Mode.AUDIO, SRC, o("e.opus"), s -> { s.audioCodec = "libopus"; s.bitrateKbps = 96; s.sampleRate = 44100; }), "opus");
@@ -1532,6 +1553,11 @@ public class EngineTest {
             HrtfBank.Entry front = HrtfBank.nearest(bank, 0, 0);
             check(front != null && Math.abs(front.sadieAz) < 1.0 || Math.abs(front.sadieAz - 360.0) < 1.0,
                     "正前应选 0°，实际 " + (front == null ? -1 : front.sadieAz));
+            HrtfBank.Entry back = HrtfBank.nearest(bank, 180, 0);
+            check(front != null && back != null && front.unitGain > 0.5
+                            && back.unitGain > front.unitGain + 0.5,
+                    "HRIR 应做能量归一（正前 " + (front == null ? -1 : front.unitGain)
+                            + "，正后 " + (back == null ? -1 : back.unitGain) + "）");
         }});
 
         t("空间声场：右耳声源（方位 90°）→ 右声道明显更响", new Body() { public void run() throws Exception {
@@ -1576,7 +1602,7 @@ public class EngineTest {
             MediaInfo info = probe(out);
             check(info.channels == 2, "输出应为双声道，实际 " + info.channels);
             double peak = peakDb(out);
-            check(peak <= 0.0, "不应削波，峰值 " + peak + " dB");
+            check(peak <= -0.4, "限幅输出应不高于 0.95（-0.4 dB），峰值 " + peak + " dB");
             check(stereoCorr(out) < 0.9, "空间声场应产生左右差异，相关系数 " + stereoCorr(out));
         }});
 
@@ -1659,6 +1685,58 @@ public class EngineTest {
                 throw new AssertionError("应该报错");
             } catch (IllegalArgumentException e) {
                 check(e.getMessage().contains("立体声"), "错误消息应提到立体声：" + e.getMessage());
+            }
+        }});
+
+        t("空间声场：4 条同源轨 + 响度归一 → 混音后约 -16 LUFS", new Body() { public void run() throws Exception {
+            String out = o("sp_loud4.wav");
+            Spec s = spatialSpec(m("stereo48_av.mp4"), out);
+            SpatialSpec sp = new SpatialSpec();
+            sp.binaural = true;
+            for (int i = 0; i < 4; i++) {
+                sp.taps.add(new SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, i * 90, 0, 0));
+            }
+            s.spatial = sp;
+            s.loudnorm = true; s.targetLufs = -16; s.truePeak = -1.5;
+            ffmpeg(s, out);
+            decodeClean(out);
+            near(lufs(out), -16.0, 2.0, "响度");
+        }});
+
+        t("空间声场：片段音量/淡入淡出进入滤镜", new Body() { public void run() throws Exception {
+            String out = o("sp_clipfx.wav");
+            Spec s = spatialSpec(m("stereo48_av.mp4"), out);
+            SpatialSpec sp = new SpatialSpec();
+            sp.binaural = false;
+            SpatialSpec.Tap tap = new SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 0, 0, 0);
+            tap.clips = new ArrayList<Clip>();
+            tap.clips.add(new Clip(0, 2, 0, -6.0, 0.5, 0.5));
+            sp.taps.add(tap);
+            s.spatial = sp;
+            String[] a = FfmpegArgs.build(s);
+            String fc = "";
+            for (int i = 0; i < a.length - 1; i++) if (a[i].equals("-filter_complex")) fc = a[i + 1];
+            check(fc.contains("volume=-6"), "缺片段音量：" + fc);
+            check(fc.contains("afade=t=in"), "缺片段淡入：" + fc);
+            check(fc.contains("afade=t=out"), "缺片段淡出：" + fc);
+            ffmpeg(s, out);
+            decodeClean(out);
+        }});
+
+        t("空间声场：一轨超过 64 片段 → 中文报错", new Body() { public void run() throws Exception {
+            Spec s = spatialSpec(m("stereo48_av.mp4"), o("sp_65.wav"));
+            SpatialSpec sp = new SpatialSpec();
+            sp.binaural = false;
+            SpatialSpec.Tap tap = new SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 0, 0, 0);
+            tap.clips = new ArrayList<Clip>();
+            for (int i = 0; i < 65; i++) tap.clips.add(new Clip(0, 1, i * 2.0));
+            sp.taps.add(tap);
+            s.spatial = sp;
+            try {
+                FfmpegArgs.build(s);
+                throw new AssertionError("应该报错");
+            } catch (IllegalArgumentException e) {
+                check(e.getMessage().contains("64"), "错误消息应提到 64：" + e.getMessage());
             }
         }});
     }

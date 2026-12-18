@@ -5,6 +5,7 @@ import android.media.MediaPlayer
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.ReturnCode
 import io.github.wwlgter.xingbian.engine.FfmpegArgs
+import io.github.wwlgter.xingbian.engine.Probe
 import io.github.wwlgter.xingbian.engine.SpatialSpec
 import io.github.wwlgter.xingbian.engine.Spec
 import java.io.File
@@ -33,32 +34,38 @@ object Preview {
 
     /** 渲染前 20 秒。成功返回临时文件。 */
     fun render(ctx: Context, input: String, surround: Int): File? {
-        val out = File(ctx.cacheDir, "preview_${System.currentTimeMillis()}.m4a")
+        val out = File(ctx.cacheDir, "preview_${System.currentTimeMillis()}.flac")
         val spec = Spec.audio(input, out.absolutePath)
-        spec.audioCodec = "aac"
-        spec.bitrateKbps = 192
+        spec.audioCodec = "flac"
+        spec.bitrateKbps = 0
         spec.surround = surround.takeIf { it in 1..3 } ?: 0
         return runRender(out, spec)
     }
 
     /** 渲染 3D 空间声场（真实 HRTF 卷积），听到的就是成品。seconds<=0 表示整段（回退用，可能较慢）。 */
-    fun renderSpatial(ctx: Context, input: String, spatial: SpatialSpec, hrtfDir: String, seconds: Int = 0): File? {
-        val out = File(ctx.cacheDir, "preview_${System.currentTimeMillis()}.m4a")
+    fun renderSpatial(ctx: Context, input: String, spatial: SpatialSpec, hrtfDir: String,
+                      seconds: Int = 0, masterGainDb: Float = 0f,
+                      bassDb: Int = 0, trebleDb: Int = 0): File? {
+        val out = File(ctx.cacheDir, "preview_${System.currentTimeMillis()}.flac")
         val spec = Spec.audio(input, out.absolutePath)
-        spec.audioCodec = "aac"
-        spec.bitrateKbps = 192
+        spec.audioCodec = "flac"
+        spec.bitrateKbps = 0
         spec.spatial = spatial.copy()
         spec.hrtfDir = hrtfDir
+        spec.gainDb = masterGainDb.toDouble()
+        spec.bassDb = bassDb
+        spec.trebleDb = trebleDb
+        spec.info = runCatching { Probe.probeInfo(input) }.getOrNull()
         return runRender(out, spec, seconds)
     }
 
     /** 任意 Spec 试听（编辑器里带着剪辑/效果/空间声场的完整方案）。最长 [seconds] 秒。 */
     fun renderSpec(ctx: Context, spec: Spec, seconds: Int = 20): File? {
-        val out = File(ctx.cacheDir, "preview_${System.currentTimeMillis()}.m4a")
+        val out = File(ctx.cacheDir, "preview_${System.currentTimeMillis()}.flac")
         val s = spec.copy()
         s.output = out.absolutePath
-        s.audioCodec = "aac"
-        s.bitrateKbps = 192
+        s.audioCodec = "flac"
+        s.bitrateKbps = 0
         return runRender(out, s, seconds)
     }
 
@@ -67,7 +74,11 @@ object Preview {
 
     /** seconds<=0 表示不截断（整段）；-t 必须放在输出文件之前才生效。 */
     private fun runRender(out: File, spec: Spec, seconds: Int = 20): File? {
-        val args = FfmpegArgs.build(spec).toMutableList()
+        val args = try {
+            FfmpegArgs.build(spec).toMutableList()
+        } catch (e: Exception) {
+            return null
+        }
         if (seconds > 0) {
             args.add(args.size - 1, "-t")
             args.add(args.size - 1, seconds.toString())

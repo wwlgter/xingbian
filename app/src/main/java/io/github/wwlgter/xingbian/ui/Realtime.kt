@@ -21,6 +21,9 @@ object Realtime {
     private val pcmLock = Any()
     private val nativeLock = Any()
     @Volatile private var generation = 0
+    /** 最近一次失败原因，UI 用来区分“解码失败”和“音频输出失败”。 */
+    @Volatile var lastError: String = ""
+        private set
 
     private fun pcmFile(ctx: Context) = File(ctx.cacheDir, "pcm_preview.s16")
     private fun keyFile(ctx: Context) = File(ctx.cacheDir, "pcm_preview.key")
@@ -39,13 +42,32 @@ object Realtime {
             if (f.isFile && f.length() > 4800L && key.isFile && runCatching { key.readText() }.getOrNull() == want) {
                 return true
             }
+            // 先关掉旧引擎，别在它 mmap 着 PCM 的时候覆盖同一个文件（否则会 SIGBUS）
+            synchronized(nativeLock) {
+                runCatching { audio?.close() }
+                audio = null
+                loadedFor = null
+            }
+            runCatching { key.delete() }
+            val tmp = File(ctx.cacheDir, "pcm_preview.tmp")
+            runCatching { tmp.delete() }
             val args = arrayOf(
                 "-hide_banner", "-nostdin", "-y", "-i", path, "-vn",
-                "-ac", "2", "-ar", "48000", "-f", "s16le", f.absolutePath
+                "-ac", "2", "-ar", "48000", "-f", "s16le", tmp.absolutePath
             )
-            val s = try { FFmpegKit.executeWithArguments(args) } catch (e: Exception) { return false }
-            if (!ReturnCode.isSuccess(s.returnCode) || !f.isFile || f.length() < 4800L) {
-                runCatching { f.delete() }
+            val s = try { FFmpegKit.executeWithArguments(args) } catch (e: Exception) {
+                lastError = "源音频解码失败"
+                return false
+            }
+            if (!ReturnCode.isSuccess(s.returnCode) || !tmp.isFile || tmp.length() < 4800L) {
+                runCatching { tmp.delete() }
+                lastError = "源音频解码失败"
+                return false
+            }
+            runCatching { f.delete() }
+            if (!tmp.renameTo(f)) {
+                runCatching { tmp.delete() }
+                lastError = "试听缓存写入失败"
                 return false
             }
             runCatching { key.writeText(want) }
@@ -53,8 +75,17 @@ object Realtime {
         }
     }
 
+    /** 后台提前解码，减少第一次点播放的“准备中”。 */
+    fun prewarm(ctx: Context, path: String) {
+        if (audio == null && loadedFor == null) {
+            Thread { runCatching { prepare(ctx, path) } }.start()
+        }
+    }
+
     /** 准备好 PCM 并开始从 seekMs 播放。true = 实时引擎已接管。 */
-    fun start(ctx: Context, path: String, spec: SpatialSpec, masterGainDb: Float = 0f, seekMs: Long = 0L): Boolean {
+    fun start(ctx: Context, path: String, spec: SpatialSpec, masterGainDb: Float = 0f,
+              seekMs: Long = 0L, bassDb: Float = 0f, trebleDb: Float = 0f): Boolean {
+        lastError = ""
         val gen = generation
         // 换文件前先关掉旧引擎，避免解码覆盖正在 mmap 的 PCM 文件
         synchronized(nativeLock) {
@@ -72,8 +103,12 @@ object Realtime {
                 if (a == null || loadedFor != path) {
                     runCatching { a?.close() }
                     a = NativeAudio()
-                    if (!a.setHrtfDir(Hrtf.dir(ctx))) { a.close(); return false }
-                    if (!a.loadPcm16(pcmFile(ctx).absolutePath)) { a.close(); return false }
+                    if (!a.setHrtfDir(Hrtf.dir(ctx))) {
+                        a.close(); lastError = "HRIR 资源加载失败"; return false
+                    }
+                    if (!a.loadPcm16(pcmFile(ctx).absolutePath)) {
+                        a.close(); lastError = "试听 PCM 读取失败"; return false
+                    }
                     audio = a
                     loadedFor = path
                 }
@@ -81,26 +116,40 @@ object Realtime {
                     runCatching { audio?.close() }
                     audio = null
                     loadedFor = null
+                    lastError = "已取消"
                     return false
                 }
                 val eng = a ?: return false
-                eng.setTimeline(spec, masterGainDb)
+                eng.setTimeline(spec, masterGainDb, bassDb, trebleDb)
                 eng.seek(seekMs)
-                if (!eng.start()) return false
+                if (!eng.start()) {
+                    val code = eng.lastErrorCode()
+                    runCatching { eng.close() }
+                    audio = null
+                    loadedFor = null
+                    lastError = when (code) {
+                        -3 -> "没有可播放的声轨"
+                        -20 -> "AAudio 不匹配（采样率/格式）"
+                        -10 -> "AAudio 创建失败"
+                        else -> if (code == 0) "实时引擎启动失败" else "AAudio 打开失败（$code）"
+                    }
+                    return false
+                }
                 return true
             } catch (t: Throwable) {
                 runCatching { audio?.close() }
                 audio = null
                 loadedFor = null
+                lastError = "实时引擎异常" + (t.message?.let { "：$it" } ?: "")
                 return false
             }
         }
     }
 
     /** 播放中改参数（片段/音量/3D）；不阻塞解码线程以外的地方，很快返回。 */
-    fun update(spec: SpatialSpec, masterGainDb: Float = 0f) {
+    fun update(spec: SpatialSpec, masterGainDb: Float = 0f, bassDb: Float = 0f, trebleDb: Float = 0f) {
         synchronized(nativeLock) {
-            try { audio?.setTimeline(spec, masterGainDb) } catch (t: Throwable) { }
+            try { audio?.setTimeline(spec, masterGainDb, bassDb, trebleDb) } catch (t: Throwable) { }
         }
     }
 
@@ -122,6 +171,12 @@ object Realtime {
         synchronized(nativeLock) { try { audio?.stop() } catch (t: Throwable) { } }
     }
 
+    /** 取消进行中的准备/启动，并停掉当前声音（保留解码缓存，下次 start 仍可用）。 */
+    fun cancel() {
+        generation++
+        synchronized(nativeLock) { try { audio?.stop() } catch (t: Throwable) { } }
+    }
+
     fun release() {
         generation++
         synchronized(nativeLock) {
@@ -140,6 +195,12 @@ object Realtime {
     fun positionMs(): Long {
         synchronized(nativeLock) {
             return try { audio?.positionMs() ?: 0L } catch (t: Throwable) { 0L }
+        }
+    }
+
+    fun lastErrorCode(): Int {
+        synchronized(nativeLock) {
+            return try { audio?.lastErrorCode() ?: 0 } catch (t: Throwable) { 0 }
         }
     }
 }

@@ -75,7 +75,7 @@ public final class Presets {
             }}),
 
         new Preset("mp3-hq", "MP3 高音质 320k",
-            "320kbps，保留原声道和采样率，不做额外处理",
+            "320kbps 有损；保留声道，源采样率高于 48kHz 时会降到 48kHz",
             Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
                 s.audioCodec = "libmp3lame";
                 s.bitrateKbps = 320;
@@ -91,7 +91,7 @@ public final class Presets {
             }}),
 
         new Preset("aac-hq", "M4A 高音质 AAC 256k",
-            "256kbps AAC，保留原声道和采样率，不做额外处理",
+            "256kbps 有损 AAC；源采样率高于 96kHz 时会降到 96kHz",
             Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
                 s.audioCodec = "aac";
                 s.bitrateKbps = 256;
@@ -106,8 +106,8 @@ public final class Presets {
                 s.trimStart = 0; s.trimEnd = 0;
             }}),
 
-        new Preset("flac-lossless", "无损 FLAC",
-            "无损压缩，保留采样率与声道",
+        new Preset("flac-lossless", "无损 FLAC（可保留 Hi-Res）",
+            "无损压缩，保留源采样率与位深（最高 24bit）；96k/24bit 及以上的源就是 Hi-Res",
             Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
                 s.audioCodec = "flac";
                 s.bitrateKbps = 0;
@@ -180,7 +180,7 @@ public final class Presets {
             }}),
 
         new Preset("music-hifi", "音乐高保真 320k",
-            "原汁原味，320kbps，不动动态与声道",
+            "320kbps 有损；不动动态与声道，源采样率高于 48kHz 时会降到 48kHz",
             Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
                 s.audioCodec = "libmp3lame";
                 s.bitrateKbps = 320;
@@ -238,8 +238,8 @@ public final class Presets {
                 s.trimEnd = 30;
             }}),
 
-        new Preset("lossless-wav", "无损 WAV",
-            "不压损，24bit PCM，保留原始采样率与声道",
+        new Preset("lossless-wav", "无损 WAV（可保留 Hi-Res）",
+            "不压损，24bit PCM，保留源采样率与声道（32bit 源会截成 24bit）",
             Spec.Mode.AUDIO, new Applier() { public void apply(Spec s) {
                 s.audioCodec = "pcm_s24le";
                 s.bitrateKbps = 0;

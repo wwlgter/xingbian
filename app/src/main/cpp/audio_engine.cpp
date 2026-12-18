@@ -45,6 +45,9 @@ struct ClipF {
     float srcStart; // 秒
     float srcEnd;
     float at;       // 时间轴秒
+    float gainLinear = 1.f;
+    float fadeIn = 0.f;   // 秒
+    float fadeOut = 0.f;  // 秒
 };
 
 struct Track {
@@ -58,6 +61,15 @@ struct Track {
     int hrir = -1;
     int clipCount = 0;
     ClipF clips[MAX_CLIPS];
+};
+
+/** 音频线程专用：双二阶滤波系数与状态（低音/高音搁架，最终混音上处理）。 */
+struct Biquad {
+    float b0 = 1.f, b1 = 0.f, b2 = 0.f, a1 = 0.f, a2 = 0.f;
+};
+
+struct BiquadState {
+    float z1L = 0.f, z2L = 0.f, z1R = 0.f, z2R = 0.f;
 };
 
 struct Engine {
@@ -79,6 +91,8 @@ struct Engine {
     bool binaural = true;
     float masterGainDb = 0;
     float masterGainLinear = 1.f;
+    float bassDb = 0;
+    float trebleDb = 0;
     long long durationFrames = 0; // 时间轴总帧数
 
     AAudioStream* stream = nullptr;
@@ -89,6 +103,7 @@ struct Engine {
     std::atomic<long long> pos{0};
     std::atomic<long long> seekPos{0};
     std::atomic<bool> seekReq{false};
+    std::atomic<int> lastError{0};
 
     // 每次回调用的快照
     Track snapTracks[MAX_TRACKS];
@@ -96,14 +111,25 @@ struct Engine {
     float snapRotation = 0;
     bool snapBinaural = true;
     float snapMaster = 1.f;
+    float snapHeadroom = 1.f;
+    float snapBass = 0.f;
+    float snapTreble = 0.f;
     long long snapDuration = 0;
 
     // 音频线程专用：每条声轨的输入环形缓冲（卷积历史）
     float ring[MAX_TRACKS][RING];
     int ringHead = 0;
+    // 每条轨连续静音了多少个采样；超过 HRIR 长度就不用再做卷积尾巴了
+    int silent[MAX_TRACKS];
+    // 新启用一条轨时清掉它的卷积历史，避免把停用前的旧尾巴带回来
+    bool wasEnabled[MAX_TRACKS];
+    BiquadState loState;
+    BiquadState hiState;
 
     Engine() {
         memset(ring, 0, sizeof(ring));
+        memset(silent, 0, sizeof(silent));
+        memset(wasEnabled, 0, sizeof(wasEnabled));
         for (int i = 0; i < MAX_TRACKS; i++) snapTracks[i] = Track();
     }
 
@@ -131,10 +157,38 @@ struct Engine {
         std::lock_guard<std::mutex> lk(mtx);
         int n = trackCount < MAX_TRACKS ? trackCount : MAX_TRACKS;
         snapCount = n;
-        for (int i = 0; i < n; i++) snapTracks[i] = tracks[i];
+        for (int i = 0; i < n; i++) {
+            const Track& src = tracks[i];
+            Track& dst = snapTracks[i];
+            dst.az = src.az;
+            dst.el = src.el;
+            dst.delayMs = src.delayMs;
+            dst.gainDb = src.gainDb;
+            dst.gainLinear = src.gainLinear;
+            dst.channel = src.channel;
+            dst.enabled = src.enabled;
+            dst.hrir = src.hrir;
+            int cc = src.clipCount < MAX_CLIPS ? src.clipCount : MAX_CLIPS;
+            dst.clipCount = cc;
+            for (int j = 0; j < cc; j++) dst.clips[j] = src.clips[j];
+        }
         snapRotation = rotationDegPerSec;
         snapBinaural = binaural;
         snapMaster = masterGainLinear;
+        double leftSq = 0.0, rightSq = 0.0, bothSq = 0.0;
+        for (int i = 0; i < n; i++) {
+            if (snapTracks[i].enabled) {
+                double g = snapTracks[i].gainLinear;
+                if (snapTracks[i].channel == 0) leftSq += g * g;
+                else if (snapTracks[i].channel == 1) rightSq += g * g;
+                else bothSq += g * g;
+            }
+        }
+        double maxSq = leftSq > rightSq ? leftSq : rightSq;
+        if (bothSq > maxSq) maxSq = bothSq;
+        snapHeadroom = maxSq > 1.0 ? (float) (1.0 / std::sqrt(maxSq)) : 1.f;
+        snapBass = bassDb;
+        snapTreble = trebleDb;
         snapDuration = durationFrames;
     }
 };
@@ -200,8 +254,73 @@ static bool loadHrirWav(const std::string& path, std::vector<float>& l, std::vec
     }
     resampleLinear(ls, rate, SR, l);
     resampleLinear(rs, rate, SR, r);
+    // 同一方向左右耳共用同一增益，归一到白噪能量 1；ILD/ITD 保留
+    double energy = 0.0;
+    size_t n = l.size() < r.size() ? l.size() : r.size();
+    for (size_t i = 0; i < n; i++) energy += (double) l[i] * l[i] + (double) r[i] * r[i];
+    if (energy > 1e-12) {
+        float g = (float) (1.0 / std::sqrt(energy));
+        for (size_t i = 0; i < l.size(); i++) l[i] *= g;
+        for (size_t i = 0; i < r.size(); i++) r[i] *= g;
+    }
     sr = SR;
     return true;
+}
+
+/** 最终混音上的搁架滤波：与导出 ffmpeg bass/treble 使用相同的频段（100Hz / 3kHz）。 */
+static Biquad lowShelf(float db, float f0, float fs) {
+    Biquad q;
+    if (fabsf(db) < 0.0001f) return q;
+    float A = powf(10.f, db / 40.f);
+    float w0 = 2.f * (float) PI * f0 / fs;
+    float cw = cosf(w0), sw = sinf(w0);
+    float alpha = sw / 2.f * sqrtf(2.f); // RBJ shelf，斜率 S=1
+    float b0 = A * ((A + 1.f) - (A - 1.f) * cw + 2.f * sqrtf(A) * alpha);
+    float b1 = 2.f * A * ((A - 1.f) - (A + 1.f) * cw);
+    float b2 = A * ((A + 1.f) - (A - 1.f) * cw - 2.f * sqrtf(A) * alpha);
+    float a0 = (A + 1.f) + (A - 1.f) * cw + 2.f * sqrtf(A) * alpha;
+    float a1 = -2.f * ((A - 1.f) + (A + 1.f) * cw);
+    float a2 = (A + 1.f) + (A - 1.f) * cw - 2.f * sqrtf(A) * alpha;
+    q.b0 = b0 / a0; q.b1 = b1 / a0; q.b2 = b2 / a0;
+    q.a1 = a1 / a0; q.a2 = a2 / a0;
+    return q;
+}
+
+static Biquad highShelf(float db, float f0, float fs) {
+    Biquad q;
+    if (fabsf(db) < 0.0001f) return q;
+    float A = powf(10.f, db / 40.f);
+    float w0 = 2.f * (float) PI * f0 / fs;
+    float cw = cosf(w0), sw = sinf(w0);
+    float alpha = sw / 2.f * sqrtf(2.f);
+    float b0 = A * ((A + 1.f) + (A - 1.f) * cw + 2.f * sqrtf(A) * alpha);
+    float b1 = -2.f * A * ((A - 1.f) + (A + 1.f) * cw);
+    float b2 = A * ((A + 1.f) + (A - 1.f) * cw - 2.f * sqrtf(A) * alpha);
+    float a0 = (A + 1.f) - (A - 1.f) * cw + 2.f * sqrtf(A) * alpha;
+    float a1 = 2.f * ((A - 1.f) - (A + 1.f) * cw);
+    float a2 = (A + 1.f) - (A - 1.f) * cw - 2.f * sqrtf(A) * alpha;
+    q.b0 = b0 / a0; q.b1 = b1 / a0; q.b2 = b2 / a0;
+    q.a1 = a1 / a0; q.a2 = a2 / a0;
+    return q;
+}
+
+static inline void processBiquad(const Biquad& c, BiquadState& st, float& l, float& r) {
+    float yl = c.b0 * l + st.z1L;
+    st.z1L = c.b1 * l - c.a1 * yl + st.z2L;
+    st.z2L = c.b2 * l - c.a2 * yl;
+    float yr = c.b0 * r + st.z1R;
+    st.z1R = c.b1 * r - c.a1 * yr + st.z2R;
+    st.z2R = c.b2 * r - c.a2 * yr;
+    l = yl; r = yr;
+}
+
+/** 连续软限幅（拐点 0.8，上限 0.95）。以前是 |x|>1 才 tanh，阈值处有 -2.4dB 跳变。 */
+static inline float softLimit(float x) {
+    const float knee = 0.8f, limit = 0.95f;
+    float a = fabsf(x);
+    if (a <= knee) return x;
+    float y = knee + (limit - knee) * (1.f - expf(-(a - knee) / (limit - knee)));
+    return x < 0.f ? -y : y;
 }
 
 static void dirVector(double sadieAz, double el, double& x, double& y, double& z) {
@@ -290,6 +409,12 @@ static aaudio_data_callback_result_t dataCallback(AAudioStream* stream, void* us
         p = e->seekPos.load();
         memset(e->ring, 0, sizeof(e->ring));
         e->ringHead = 0;
+        for (int i = 0; i < MAX_TRACKS; i++) {
+            e->silent[i] = 0;
+            e->wasEnabled[i] = false;
+        }
+        e->loState = BiquadState();
+        e->hiState = BiquadState();
     }
     const int frames = e->frames;
     const int16_t* pcm = e->pcm;
@@ -307,6 +432,12 @@ static aaudio_data_callback_result_t dataCallback(AAudioStream* stream, void* us
     const bool doConv = e->snapBinaural;
     const int maxLen = e->maxHrirLen;
     const float master = e->snapMaster;
+    const bool useLo = fabsf(e->snapBass) > 0.001f;
+    const bool useHi = fabsf(e->snapTreble) > 0.001f;
+    const Biquad loCoef = useLo ? lowShelf(e->snapBass, 100.f, (float) sr) : Biquad();
+    const Biquad hiCoef = useHi ? highShelf(e->snapTreble, 3000.f, (float) sr) : Biquad();
+    if (!useLo) e->loState = BiquadState();
+    if (!useHi) e->hiState = BiquadState();
     bool ended = false;
 
     for (int n = 0; n < numFrames; n++) {
@@ -324,7 +455,14 @@ static aaudio_data_callback_result_t dataCallback(AAudioStream* stream, void* us
             const Track& tr = e->snapTracks[ti];
             if (!tr.enabled) {
                 e->ring[ti][e->ringHead] = 0.f;
+                e->silent[ti] = maxLen + 2;
+                e->wasEnabled[ti] = false;
                 continue;
+            }
+            if (!e->wasEnabled[ti]) {
+                memset(e->ring[ti], 0, sizeof(e->ring[ti]));
+                e->silent[ti] = maxLen + 2;
+                e->wasEnabled[ti] = true;
             }
             float x = 0.f;
             if (tr.clipCount > 0) {
@@ -333,15 +471,25 @@ static aaudio_data_callback_result_t dataCallback(AAudioStream* stream, void* us
                     double len = (double) c.srcEnd - (double) c.srcStart;
                     if (len <= 0.0) continue;
                     if (t >= (double) c.at && t < (double) c.at + len) {
+                        double local = t - (double) c.at;
                         double st = (double) c.srcStart + (t - (double) c.at);
                         long long si = (long long) (st * (double) sr);
                         if (si >= 0 && si < frames) {
                             const int16_t* fr = pcm + (size_t) si * 2;
                             float l = fr[0] / 32768.0f;
                             float r = fr[1] / 32768.0f;
-                            if (tr.channel == 0) x += l;
-                            else if (tr.channel == 1) x += r;
-                            else x += 0.5f * (l + r);
+                            float cg = c.gainLinear;
+                            if (c.fadeIn > 0.f && local < (double) c.fadeIn) {
+                                cg *= (float) (local / (double) c.fadeIn);
+                            }
+                            if (c.fadeOut > 0.f && local > len - (double) c.fadeOut) {
+                                double rem = (len - local) / (double) c.fadeOut;
+                                if (rem < 0.0) rem = 0.0;
+                                cg *= (float) rem;
+                            }
+                            if (tr.channel == 0) x += l * cg;
+                            else if (tr.channel == 1) x += r * cg;
+                            else x += 0.5f * (l + r) * cg;
                         }
                     }
                 }
@@ -366,8 +514,14 @@ static aaudio_data_callback_result_t dataCallback(AAudioStream* stream, void* us
             gain *= master;
 
             e->ring[ti][e->ringHead] = x;
+            if (x == 0.f) {
+                if (e->silent[ti] < maxLen + 2) e->silent[ti]++;
+            } else {
+                e->silent[ti] = 0;
+            }
+            bool needConv = e->silent[ti] <= maxLen;
             if (doConv) {
-                if (tr.hrir >= 0 && tr.hrir < (int) e->bank.size()) {
+                if (needConv && tr.hrir >= 0 && tr.hrir < (int) e->bank.size()) {
                     const Hrir& h = e->bank[tr.hrir];
                     int hl = (int) h.l.size();
                     int hr = (int) h.r.size();
@@ -405,8 +559,13 @@ static aaudio_data_callback_result_t dataCallback(AAudioStream* stream, void* us
             sumL = rl;
             sumR = rr;
         }
-        if (sumL > 1.f || sumL < -1.f) sumL = tanhf(sumL);
-        if (sumR > 1.f || sumR < -1.f) sumR = tanhf(sumR);
+        // 多声源能量余量 → 低音/高音实时搁架 → 连续软限幅（上限 0.95）
+        sumL *= e->snapHeadroom;
+        sumR *= e->snapHeadroom;
+        if (useLo) processBiquad(loCoef, e->loState, sumL, sumR);
+        if (useHi) processBiquad(hiCoef, e->hiState, sumL, sumR);
+        sumL = softLimit(sumL);
+        sumR = softLimit(sumR);
         out[n * 2] = ended ? 0.f : sumL;
         out[n * 2 + 1] = ended ? 0.f : sumR;
         ph += rotW;
@@ -432,8 +591,11 @@ static void stopStreamAndWait(Engine* e) {
         AAudioStream_requestStop(stream);
         AAudioStream_close(stream);
     }
-    for (int i = 0; i < 500 && e->callbacks.load() > 0; i++) {
+    for (int i = 0; i < 2000 && e->callbacks.load() > 0; i++) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (e->callbacks.load() > 0) {
+        LOGE("audio callback still active after close: %d", e->callbacks.load());
     }
     e->playing.store(false);
     e->paused.store(false);
@@ -450,6 +612,51 @@ static void unmapPcm(Engine* e) {
 
 static void recalcLocked(Engine* e) { e->recalcDurationLocked(); }
 
+static void errorCallback(AAudioStream* stream, void* userData, aaudio_result_t error) {
+    (void) stream;
+    Engine* e = (Engine*) userData;
+    if (!e) return;
+    e->lastError.store((int) error);
+    e->playing.store(false);
+    e->paused.store(true);
+    LOGE("AAudio error: %d", (int) error);
+}
+
+/** 打开输出流并核对实际采样率/格式/声道；不一致就拒绝，避免按 48k 播放却听到变速/噪声。 */
+static AAudioStream* openOutputStream(Engine* e, aaudio_performance_mode_t mode, int* err) {
+    if (err) *err = 0;
+    AAudioStreamBuilder* b = nullptr;
+    if (AAudio_createStreamBuilder(&b) != AAUDIO_OK || !b) {
+        if (err) *err = -10;
+        return nullptr;
+    }
+    AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_FLOAT);
+    AAudioStreamBuilder_setChannelCount(b, 2);
+    AAudioStreamBuilder_setSampleRate(b, SR);
+    AAudioStreamBuilder_setDataCallback(b, dataCallback, e);
+    AAudioStreamBuilder_setErrorCallback(b, errorCallback, e);
+    AAudioStreamBuilder_setPerformanceMode(b, mode);
+    AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_MEDIA);
+    AAudioStreamBuilder_setContentType(b, AAUDIO_CONTENT_TYPE_MUSIC);
+    AAudioStream* stream = nullptr;
+    aaudio_result_t r = AAudioStreamBuilder_openStream(b, &stream);
+    AAudioStreamBuilder_delete(b);
+    if (r != AAUDIO_OK || !stream) {
+        if (err) *err = (int) r;
+        return nullptr;
+    }
+    aaudio_sample_rate_t rate = AAudioStream_getSampleRate(stream);
+    aaudio_format_t fmt = AAudioStream_getDataFormat(stream);
+    int32_t ch = AAudioStream_getChannelCount(stream);
+    if (rate != SR || fmt != AAUDIO_FORMAT_PCM_FLOAT || ch != 2) {
+        LOGE("unexpected stream: rate=%d fmt=%d ch=%d", (int) rate, (int) fmt, (int) ch);
+        if (err) *err = -20;
+        AAudioStream_close(stream);
+        return nullptr;
+    }
+    return stream;
+}
+
 // ---------------------------------------------------------------------------
 // JNI
 // ---------------------------------------------------------------------------
@@ -463,9 +670,10 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeLoad16(JNIEnv* env, jclass, jlong h, jstring path) {
     Engine* e = (Engine*) h;
     if (!e || e->stream != nullptr) return JNI_FALSE;
+    if (path == nullptr) return JNI_FALSE;
     const char* p = env->GetStringUTFChars(path, nullptr);
     int fd = p ? open(p, O_RDONLY) : -1;
-    env->ReleaseStringUTFChars(path, p);
+    if (p) env->ReleaseStringUTFChars(path, p);
     if (fd < 0) return JNI_FALSE;
     struct stat st;
     if (fstat(fd, &st) != 0 || st.st_size < 4) { close(fd); return JNI_FALSE; }
@@ -484,8 +692,13 @@ Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeLoad16(JNIEnv* env, jclas
     e->pos.store(0);
     e->seekReq.store(false);
     e->paused.store(false);
+    e->lastError.store(0);
     e->ringHead = 0;
     memset(e->ring, 0, sizeof(e->ring));
+    memset(e->silent, 0, sizeof(e->silent));
+    memset(e->wasEnabled, 0, sizeof(e->wasEnabled));
+    e->loState = BiquadState();
+    e->hiState = BiquadState();
     recalcLocked(e);
     return JNI_TRUE;
 }
@@ -494,6 +707,7 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeSetHrtfDir(JNIEnv* env, jclass, jlong h, jstring dir) {
     Engine* e = (Engine*) h;
     if (!e || e->stream != nullptr) return JNI_FALSE;
+    if (dir == nullptr) return JNI_FALSE;
     const char* d = env->GetStringUTFChars(dir, nullptr);
     std::string s(d ? d : "");
     if (d) env->ReleaseStringUTFChars(dir, d);
@@ -553,6 +767,114 @@ Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeSetClip(JNIEnv*, jclass, 
     recalcLocked(e);
 }
 
+/**
+ * 一次性原子提交整个时间轴（声轨 + 片段 + 旋转/双耳/主增益/音色）。
+ * 以前 Kotlin 侧逐字段调用 JNI，24 轨 × 64 段要一千多次加锁，还会让音频线程看到半更新状态。
+ */
+extern "C" JNIEXPORT void JNICALL
+Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeSetTimeline(JNIEnv* env, jclass, jlong h,
+        jint tapCount,
+        jfloatArray azArr, jfloatArray elArr, jintArray delayArr, jfloatArray gainArr,
+        jintArray channelArr, jintArray enabledArr, jintArray clipCountArr,
+        jdoubleArray clipStartArr, jdoubleArray clipEndArr, jdoubleArray clipAtArr,
+        jfloatArray clipGainArr, jfloatArray clipFadeInArr, jfloatArray clipFadeOutArr,
+        jint clipTotal,
+        jfloat rotation, jint binaural, jfloat masterGainDb,
+        jfloat bassDb, jfloat trebleDb) {
+    Engine* e = (Engine*) h;
+    if (!e) return;
+    if (tapCount < 0) tapCount = 0;
+    if (tapCount > MAX_TRACKS) tapCount = MAX_TRACKS;
+    if (clipTotal < 0) clipTotal = 0;
+    if (clipTotal > MAX_TRACKS * MAX_CLIPS) clipTotal = MAX_TRACKS * MAX_CLIPS;
+    if (tapCount > 0) {
+        if (!azArr || !elArr || !delayArr || !gainArr || !channelArr || !enabledArr
+                || !clipCountArr) return;
+        if (env->GetArrayLength(azArr) < tapCount || env->GetArrayLength(elArr) < tapCount
+                || env->GetArrayLength(delayArr) < tapCount
+                || env->GetArrayLength(gainArr) < tapCount
+                || env->GetArrayLength(channelArr) < tapCount
+                || env->GetArrayLength(enabledArr) < tapCount
+                || env->GetArrayLength(clipCountArr) < tapCount) return;
+    }
+    if (clipTotal > 0) {
+        if (!clipStartArr || !clipEndArr || !clipAtArr || !clipGainArr
+                || !clipFadeInArr || !clipFadeOutArr) return;
+        if (env->GetArrayLength(clipStartArr) < clipTotal
+                || env->GetArrayLength(clipEndArr) < clipTotal
+                || env->GetArrayLength(clipAtArr) < clipTotal
+                || env->GetArrayLength(clipGainArr) < clipTotal
+                || env->GetArrayLength(clipFadeInArr) < clipTotal
+                || env->GetArrayLength(clipFadeOutArr) < clipTotal) return;
+    }
+
+    std::vector<float> az(tapCount), el(tapCount), gain(tapCount);
+    std::vector<int> delay(tapCount), channel(tapCount), enabled(tapCount), clipCount(tapCount);
+    if (tapCount > 0) {
+        env->GetFloatArrayRegion(azArr, 0, tapCount, az.data());
+        env->GetFloatArrayRegion(elArr, 0, tapCount, el.data());
+        env->GetFloatArrayRegion(gainArr, 0, tapCount, gain.data());
+        env->GetIntArrayRegion(delayArr, 0, tapCount, delay.data());
+        env->GetIntArrayRegion(channelArr, 0, tapCount, channel.data());
+        env->GetIntArrayRegion(enabledArr, 0, tapCount, enabled.data());
+        env->GetIntArrayRegion(clipCountArr, 0, tapCount, clipCount.data());
+    }
+    std::vector<double> cs(clipTotal), ce(clipTotal), ca(clipTotal);
+    std::vector<float> cg(clipTotal), cfi(clipTotal), cfo(clipTotal);
+    if (clipTotal > 0) {
+        env->GetDoubleArrayRegion(clipStartArr, 0, clipTotal, cs.data());
+        env->GetDoubleArrayRegion(clipEndArr, 0, clipTotal, ce.data());
+        env->GetDoubleArrayRegion(clipAtArr, 0, clipTotal, ca.data());
+        env->GetFloatArrayRegion(clipGainArr, 0, clipTotal, cg.data());
+        env->GetFloatArrayRegion(clipFadeInArr, 0, clipTotal, cfi.data());
+        env->GetFloatArrayRegion(clipFadeOutArr, 0, clipTotal, cfo.data());
+    }
+
+    std::lock_guard<std::mutex> lk(e->mtx);
+    e->trackCount = tapCount;
+    int offset = 0;
+    for (int i = 0; i < tapCount; i++) {
+        Track& t = e->tracks[i];
+        t.az = az[i];
+        t.el = el[i];
+        t.delayMs = delay[i];
+        t.gainDb = gain[i];
+        t.gainLinear = powf(10.f, gain[i] / 20.f);
+        if (t.gainLinear > 4.f) t.gainLinear = 4.f;
+        t.channel = channel[i] == 0 ? 0 : (channel[i] == 1 ? 1 : 2);
+        t.enabled = enabled[i] != 0;
+        t.hrir = nearestHrir(e->bank, t.az, t.el);
+        int n = clipCount[i];
+        if (n < 0) n = 0;
+        if (n > MAX_CLIPS) n = MAX_CLIPS;
+        t.clipCount = n;
+        for (int j = 0; j < n; j++) {
+            if (offset >= clipTotal) {
+                t.clipCount = j;
+                break;
+            }
+            ClipF& c = t.clips[j];
+            c.srcStart = (float) cs[offset];
+            c.srcEnd = (float) ce[offset];
+            c.at = (float) ca[offset];
+            c.gainLinear = powf(10.f, cg[offset] / 20.f);
+            if (c.gainLinear > 4.f) c.gainLinear = 4.f;
+            c.fadeIn = cfi[offset];
+            c.fadeOut = cfo[offset];
+            offset++;
+        }
+    }
+    e->rotationDegPerSec = rotation;
+    e->binaural = binaural != 0;
+    e->masterGainDb = masterGainDb;
+    float mg = powf(10.f, masterGainDb / 20.f);
+    if (mg > 4.f) mg = 4.f;
+    e->masterGainLinear = mg;
+    e->bassDb = bassDb;
+    e->trebleDb = trebleDb;
+    recalcLocked(e);
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeSetRotation(JNIEnv*, jclass, jlong h, jfloat deg) {
     Engine* e = (Engine*) h;
@@ -601,45 +923,51 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeStart(JNIEnv*, jclass, jlong h) {
     Engine* e = (Engine*) h;
     if (!e) return JNI_FALSE;
-    e->stopping.store(false);
-    if (e->stream) {
-        long long dur = 0;
-        { std::lock_guard<std::mutex> lk(e->mtx); dur = e->durationFrames; }
-        if (dur > 0 && e->pos.load() >= dur) {
-            e->seekPos.store(0);
-            e->seekReq.store(true);
-        }
-        e->paused.store(false);
-        e->playing.store(true);
-        return JNI_TRUE;
+    long long dur = 0;
+    { std::lock_guard<std::mutex> lk(e->mtx); dur = e->durationFrames; }
+    if (dur <= 0) {
+        e->lastError.store(-3);
+        return JNI_FALSE;
     }
-    AAudioStreamBuilder* b = nullptr;
-    if (AAudio_createStreamBuilder(&b) != AAUDIO_OK || !b) return JNI_FALSE;
-    AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_FLOAT);
-    AAudioStreamBuilder_setChannelCount(b, 2);
-    AAudioStreamBuilder_setSampleRate(b, SR);
-    AAudioStreamBuilder_setDataCallback(b, dataCallback, e);
-    AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
-    AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_MEDIA);
-    AAudioStreamBuilder_setContentType(b, AAUDIO_CONTENT_TYPE_MUSIC);
-    AAudioStream* stream = nullptr;
-    aaudio_result_t r = AAudioStreamBuilder_openStream(b, &stream);
-    AAudioStreamBuilder_delete(b);
-    if (r != AAUDIO_OK || !stream) {
-        LOGE("openStream failed: %d", (int) r);
+    // 出错后的旧流先关掉；正常暂停/播完的流直接恢复（seek 请求由回调处理）
+    if (e->stream) {
+        if (e->lastError.load() == 0) {
+            e->paused.store(false);
+            e->playing.store(true);
+            return JNI_TRUE;
+        }
+        stopStreamAndWait(e);
+    }
+    e->stopping.store(false);
+    e->paused.store(false);
+    e->lastError.store(0);
+    int openErr = 0;
+    AAudioStream* stream = openOutputStream(e, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, &openErr);
+    if (!stream) {
+        stream = openOutputStream(e, AAUDIO_PERFORMANCE_MODE_NONE, &openErr);
+    }
+    if (!stream) {
+        e->lastError.store(openErr != 0 ? openErr : -4);
+        LOGE("openStream failed: %d", openErr);
         return JNI_FALSE;
     }
     e->stream = stream;
-    e->paused.store(false);
-    r = AAudioStream_requestStart(stream);
+    aaudio_result_t r = AAudioStream_requestStart(stream);
     if (r != AAUDIO_OK) {
         LOGE("requestStart failed: %d", (int) r);
+        e->lastError.store((int) r);
         AAudioStream_close(stream);
         e->stream = nullptr;
         return JNI_FALSE;
     }
     e->playing.store(true);
     return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeLastError(JNIEnv*, jclass, jlong h) {
+    Engine* e = (Engine*) h;
+    return e ? (jint) e->lastError.load() : 0;
 }
 
 extern "C" JNIEXPORT void JNICALL

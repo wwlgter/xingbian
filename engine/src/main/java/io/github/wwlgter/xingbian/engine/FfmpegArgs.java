@@ -296,18 +296,23 @@ public final class FfmpegArgs {
 
             // 混在一起
             for (int i = 0; i < n; i++) fc.append("[sp_o").append(i).append("]");
-            // 同一声道来源的多条声源按能量留余量：4 条 BOTH 同源 0dB 不再直接顶到 +12dB。
-            // 左/右不同声道（如双耳环绕预设）是独立素材，不互相衰减。
-            // 只衰减不放大，最后还有 limiter 兜底。
-            double leftSq = 0, rightSq = 0, bothSq = 0;
+            // 多声源余量按「同一声道组里启用的声源数量」分档，只衰减不放大（与实时引擎同一公式）。
+            // 旧版按增益能量算 1/sqrt(sum g²)：调任一声源的音量都会改变全局余量，
+            // 听感上像「调一个全都跟着变」。按数量分档后，只有增删同声道声源才动整体余量。
+            // 左/右声道分开计数：双耳环绕的 LEFT+RIGHT 是两路独立素材，不互相衰减。
+            int leftN = 0, rightN = 0, bothN = 0;
             for (SpatialSpec.Tap t : taps) {
-                double g = Math.pow(10.0, t.gainDb / 20.0);
-                if (t.channel == SpatialSpec.Channel.LEFT) leftSq += g * g;
-                else if (t.channel == SpatialSpec.Channel.RIGHT) rightSq += g * g;
-                else bothSq += g * g;
+                if (t.channel == SpatialSpec.Channel.LEFT) leftN++;
+                else if (t.channel == SpatialSpec.Channel.RIGHT) rightN++;
+                else bothN++;
             }
-            double maxSq = Math.max(leftSq, Math.max(rightSq, bothSq));
-            double headroom = maxSq > 1.0 ? 1.0 / Math.sqrt(maxSq) : 1.0;
+            int maxGroup = Math.max(leftN, Math.max(rightN, bothN));
+            double headroom;
+            if (maxGroup <= 1) headroom = 1.0;
+            else if (maxGroup <= 2) headroom = 0.71;
+            else if (maxGroup <= 4) headroom = 0.5;
+            else if (maxGroup <= 8) headroom = 0.35;
+            else headroom = 0.25;
             if (n == 1) {
                 fc.append("anull[sp_mix];");
             } else {

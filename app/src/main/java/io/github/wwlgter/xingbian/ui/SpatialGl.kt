@@ -105,6 +105,7 @@ internal class SpatialGlView(context: Context) : GLSurfaceView(context), ScaleGe
     @Volatile var yaw: Float = 0f
     @Volatile var pitch: Float = 0f
     @Volatile var zoom: Float = 1f
+    var lastFocusToken: Int = 0
 
     var onSelect: ((Int) -> Unit)? = null
     var onMove: ((Int, Float, Float) -> Unit)? = null
@@ -138,6 +139,13 @@ internal class SpatialGlView(context: Context) : GLSurfaceView(context), ScaleGe
         scene = GlScene(taps, if (taps.isEmpty()) 0 else sel, playing, spec.rotationDegPerSec)
     }
 
+    /** 把视角转向某个方位（添加/复制的声源有时在背面，不转过去看不到）。 */
+    fun focusOn(az: Double) {
+        yaw = ((-az / 2.0) % 360.0).toFloat()
+        pitch = 0f
+        renderer.needsFrame = true
+    }
+
     private fun mvpNow(): FloatArray {
         val m = FloatArray(16)
         SpatialMath.buildMvp(m, width.coerceAtLeast(1), height.coerceAtLeast(1), yaw, pitch, zoom)
@@ -150,7 +158,10 @@ internal class SpatialGlView(context: Context) : GLSurfaceView(context), ScaleGe
         val mvp = mvpNow()
         val pt = FloatArray(3)
         var best = -1
-        var bestD = (58f * density) * (58f * density)
+        val hitR = 40f * density
+        val hitR2 = hitR * hitR
+        var bestD = hitR2
+        var selectedHit = -1
         sc.taps.forEachIndexed { i, t ->
             SpatialMath.sourcePoint(t.az, t.el, pt)
             val p = SpatialMath.projectToScreen(mvp, pt[0], pt[1], pt[2], width, height) ?: return@forEachIndexed
@@ -158,8 +169,10 @@ internal class SpatialGlView(context: Context) : GLSurfaceView(context), ScaleGe
             val dy = p[1] - y
             val d = dx * dx + dy * dy
             if (d < bestD) { bestD = d; best = i }
+            // 声源挤在一起时优先拖当前选中的那个，避免点到旁边
+            if (i == sc.selected && d < hitR2) selectedHit = i
         }
-        return best
+        return if (selectedHit >= 0) selectedHit else best
     }
 
     private fun handleTouch(ev: MotionEvent) {
@@ -754,7 +767,9 @@ fun SpatialScene(
     playing: Boolean,
     onSelect: (Int) -> Unit,
     onMove: (Int, Float, Float) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    focusAz: Double? = null,
+    focusToken: Int = 0
 ) {
     val colors = LocalXingColors.current
     val latestOnSelect by rememberUpdatedState(onSelect)
@@ -769,6 +784,10 @@ fun SpatialScene(
             v.accentColor = colors.accent.toArgb()
             v.greyColor = colors.textMid.toArgb()
             v.pushScene(spec, selected, playing)
+            if (v.lastFocusToken != focusToken) {
+                v.lastFocusToken = focusToken
+                if (focusAz != null) v.focusOn(focusAz)
+            }
         }
     )
 }

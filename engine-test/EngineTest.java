@@ -1537,6 +1537,12 @@ public class EngineTest {
         return s;
     }
 
+    static String spatialFilter(Spec s) throws Exception {
+        String[] a = FfmpegArgs.build(s);
+        for (int i = 0; i < a.length - 1; i++) if (a[i].equals("-filter_complex")) return a[i + 1];
+        throw new AssertionError("没有 -filter_complex");
+    }
+
     static void spatialFeatures() throws Exception {
         t("HRTF 银行：168 个方向，方位角/仰角换算正确", new Body() { public void run() throws Exception {
             List<HrtfBank.Entry> bank = HrtfBank.load(hrtfDir());
@@ -1604,6 +1610,32 @@ public class EngineTest {
             double peak = peakDb(out);
             check(peak <= -0.4, "限幅输出应不高于 0.95（-0.4 dB），峰值 " + peak + " dB");
             check(stereoCorr(out) < 0.9, "空间声场应产生左右差异，相关系数 " + stereoCorr(out));
+        }});
+
+        t("空间声场：余量按同声道组数量分档（左右各 1 不衰减，BOTH 2 条 0.71，4 条 0.5）", new Body() { public void run() throws Exception {
+            Spec s2 = spatialSpec(m("mono441_av.mp4"), o("sp_hr2.wav"));
+            SpatialSpec sp2 = new SpatialSpec();
+            sp2.binaural = false;
+            sp2.taps.add(new SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 0, 0, 0));
+            sp2.taps.add(new SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 90, 0, 0));
+            s2.spatial = sp2;
+            String fc2 = spatialFilter(s2);
+            check(fc2.contains("[sp_mix]volume=0.71[sp_hr]"), "同声道 2 条应统一乘 0.71 余量：" + fc2);
+            Spec sLR = spatialSpec(m("stereo48_av.mp4"), o("sp_hr_lr.wav"));
+            SpatialSpec spLR = new SpatialSpec();
+            spLR.binaural = false;
+            spLR.taps.add(new SpatialSpec.Tap(SpatialSpec.Channel.LEFT, 0, 270, 0, 0));
+            spLR.taps.add(new SpatialSpec.Tap(SpatialSpec.Channel.RIGHT, 0, 90, 0, 0));
+            sLR.spatial = spLR;
+            String fcLR = spatialFilter(sLR);
+            check(!fcLR.contains("sp_hr"), "左右声道各 1 条不应互相衰减：" + fcLR);
+            Spec s4 = spatialSpec(m("mono441_av.mp4"), o("sp_hr4.wav"));
+            SpatialSpec sp4 = new SpatialSpec();
+            sp4.binaural = false;
+            for (int i = 0; i < 4; i++) sp4.taps.add(new SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, i * 90, 0, 0));
+            s4.spatial = sp4;
+            String fc4 = spatialFilter(s4);
+            check(fc4.contains("[sp_mix]volume=0.5[sp_hr]"), "同声道 4 条应统一乘 0.5 余量：" + fc4);
         }});
 
         t("空间声场：关掉一条轨后它真的不参与混音", new Body() { public void run() throws Exception {

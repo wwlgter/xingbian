@@ -411,7 +411,8 @@ fun AudioEditor(
         val tr = selTrackObj ?: return
         if (project.tracks.size >= MAX_TRACKS) { err = "声轨太多了，最多 $MAX_TRACKS 条"; return }
         err = ""
-        val copy = tr.copy(gainDb = (tr.gainDb - 6.0).coerceAtLeast(-24.0))
+        // 复制声轨与原轨参数完全一致（音量/方位/片段都继承）；多声源余量由引擎按数量自动留
+        val copy = tr
         val tracks = project.tracks.toMutableList().also { it.add(selTrack + 1, copy) }
         commit(project.copy(tracks = tracks))
         selTrack += 1
@@ -449,7 +450,7 @@ fun AudioEditor(
             return
         }
         err = ""
-        val g = (tr.gainDb - 6.0).coerceAtLeast(-24.0)
+        val g = tr.gainDb
         val left = TTrack(tr.clips, SpatialSpec.Channel.LEFT, g, 270.0, tr.el, tr.enabled)
         val right = TTrack(tr.clips, SpatialSpec.Channel.RIGHT, g, 90.0, tr.el, tr.enabled)
         val tracks = project.tracks.toMutableList().also { it.removeAt(selTrack); it.add(selTrack, right); it.add(selTrack, left) }

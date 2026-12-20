@@ -175,18 +175,25 @@ struct Engine {
         snapRotation = rotationDegPerSec;
         snapBinaural = binaural;
         snapMaster = masterGainLinear;
-        double leftSq = 0.0, rightSq = 0.0, bothSq = 0.0;
+        // 余量按「同一声道组里启用的声源数量」分档，只衰减不放大。
+        // 以前按增益能量算（1/sqrt(sum g²)），调任一声源音量都会引起全局响度跳变——
+        // 用户感知为「调一个全都跟着变」。改成按数量分档后，
+        // 只有增删同声道声源时整体响度变一次，调单轨音量互不影响。
+        // 左/右声道分开计数：双耳环绕的 LEFT+RIGHT 是两路独立素材，不互相衰减。
+        int leftN = 0, rightN = 0, bothN = 0;
         for (int i = 0; i < n; i++) {
-            if (snapTracks[i].enabled) {
-                double g = snapTracks[i].gainLinear;
-                if (snapTracks[i].channel == 0) leftSq += g * g;
-                else if (snapTracks[i].channel == 1) rightSq += g * g;
-                else bothSq += g * g;
-            }
+            if (!snapTracks[i].enabled) continue;
+            if (snapTracks[i].channel == 0) leftN++;
+            else if (snapTracks[i].channel == 1) rightN++;
+            else bothN++;
         }
-        double maxSq = leftSq > rightSq ? leftSq : rightSq;
-        if (bothSq > maxSq) maxSq = bothSq;
-        snapHeadroom = maxSq > 1.0 ? (float) (1.0 / std::sqrt(maxSq)) : 1.f;
+        int maxGroup = leftN > rightN ? leftN : rightN;
+        if (bothN > maxGroup) maxGroup = bothN;
+        if (maxGroup <= 1) snapHeadroom = 1.f;
+        else if (maxGroup <= 2) snapHeadroom = 0.71f;
+        else if (maxGroup <= 4) snapHeadroom = 0.5f;
+        else if (maxGroup <= 8) snapHeadroom = 0.35f;
+        else snapHeadroom = 0.25f;
         snapBass = bassDb;
         snapTreble = trebleDb;
         snapDuration = durationFrames;

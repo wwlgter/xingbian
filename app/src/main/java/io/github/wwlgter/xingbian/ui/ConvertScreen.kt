@@ -1,6 +1,7 @@
 package io.github.wwlgter.xingbian.ui
 
 import io.github.wwlgter.xingbian.R
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,6 +37,7 @@ fun ConvertScreen(
     onOpenSpatial: () -> Unit,
     onStart: () -> Unit
 ) {
+    BackHandler { onBack() }
     val compatible = picked.filter { accepts(preset, it) }
     val skipped = picked.size - compatible.size
     val total = picked.sumOf { it.size }

@@ -7,6 +7,7 @@ import io.github.wwlgter.xingbian.core.Hrtf
 import io.github.wwlgter.xingbian.core.NativeAudio
 import io.github.wwlgter.xingbian.engine.SpatialSpec
 import java.io.File
+import java.util.Locale
 
 /**
  * 实时试听（时间轴引擎，无时长限制）：
@@ -33,13 +34,15 @@ object Realtime {
         return path + "|" + f.length() + "|" + f.lastModified()
     }
 
-    /** 把源解码成 48k 立体声 16bit PCM 缓存。返回 false 表示解码失败。 */
-    fun prepare(ctx: Context, path: String): Boolean {
-        val want = stamp(path)
+    /** 把源解码成 48k 立体声 float32 PCM 缓存（可先做降噪）。返回 false 表示解码失败。 */
+    fun prepare(ctx: Context, path: String, denoise: Boolean = false, denoiseStrength: Int = 12): Boolean {
+        val nr = 1.0 + denoiseStrength.coerceIn(0, 100) / 100.0 * 96.0
+        val denoiseTag = if (denoise) String.format(Locale.US, "|dn=%.1f", nr) else "|dn=0"
+        val want = "f32v2|" + stamp(path) + denoiseTag
         val f = pcmFile(ctx)
         val key = keyFile(ctx)
         synchronized(pcmLock) {
-            if (f.isFile && f.length() > 4800L && key.isFile && runCatching { key.readText() }.getOrNull() == want) {
+            if (f.isFile && f.length() > 9600L && key.isFile && runCatching { key.readText() }.getOrNull() == want) {
                 return true
             }
             // 先关掉旧引擎，别在它 mmap 着 PCM 的时候覆盖同一个文件（否则会 SIGBUS）
@@ -51,15 +54,19 @@ object Realtime {
             runCatching { key.delete() }
             val tmp = File(ctx.cacheDir, "pcm_preview.tmp")
             runCatching { tmp.delete() }
-            val args = arrayOf(
+            val args = if (denoise) arrayOf(
                 "-hide_banner", "-nostdin", "-y", "-i", path, "-vn",
-                "-ac", "2", "-ar", "48000", "-f", "s16le", tmp.absolutePath
+                "-af", "afftdn=nr=" + String.format(Locale.US, "%.1f", nr),
+                "-ac", "2", "-ar", "48000", "-f", "f32le", tmp.absolutePath
+            ) else arrayOf(
+                "-hide_banner", "-nostdin", "-y", "-i", path, "-vn",
+                "-ac", "2", "-ar", "48000", "-f", "f32le", tmp.absolutePath
             )
             val s = try { FFmpegKit.executeWithArguments(args) } catch (e: Exception) {
                 lastError = "源音频解码失败"
                 return false
             }
-            if (!ReturnCode.isSuccess(s.returnCode) || !tmp.isFile || tmp.length() < 4800L) {
+            if (!ReturnCode.isSuccess(s.returnCode) || !tmp.isFile || tmp.length() < 9600L) {
                 runCatching { tmp.delete() }
                 lastError = "源音频解码失败"
                 return false
@@ -76,15 +83,16 @@ object Realtime {
     }
 
     /** 后台提前解码，减少第一次点播放的“准备中”。 */
-    fun prewarm(ctx: Context, path: String) {
+    fun prewarm(ctx: Context, path: String, denoise: Boolean = false, denoiseStrength: Int = 12) {
         if (audio == null && loadedFor == null) {
-            Thread { runCatching { prepare(ctx, path) } }.start()
+            Thread { runCatching { prepare(ctx, path, denoise, denoiseStrength) } }.start()
         }
     }
 
     /** 准备好 PCM 并开始从 seekMs 播放。true = 实时引擎已接管。 */
     fun start(ctx: Context, path: String, spec: SpatialSpec, masterGainDb: Float = 0f,
-              seekMs: Long = 0L, bassDb: Float = 0f, trebleDb: Float = 0f): Boolean {
+              seekMs: Long = 0L, bassDb: Float = 0f, trebleDb: Float = 0f,
+              denoise: Boolean = false, denoiseStrength: Int = 12): Boolean {
         lastError = ""
         val gen = generation
         // 换文件前先关掉旧引擎，避免解码覆盖正在 mmap 的 PCM 文件
@@ -95,7 +103,7 @@ object Realtime {
                 loadedFor = null
             }
         }
-        if (!prepare(ctx, path)) return false
+        if (!prepare(ctx, path, denoise, denoiseStrength)) return false
         synchronized(nativeLock) {
             if (gen != generation) return false
             try {
@@ -106,7 +114,7 @@ object Realtime {
                     if (!a.setHrtfDir(Hrtf.dir(ctx))) {
                         a.close(); lastError = "HRIR 资源加载失败"; return false
                     }
-                    if (!a.loadPcm16(pcmFile(ctx).absolutePath)) {
+                    if (!a.loadPcmF32(pcmFile(ctx).absolutePath)) {
                         a.close(); lastError = "试听 PCM 读取失败"; return false
                     }
                     audio = a

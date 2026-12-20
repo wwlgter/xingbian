@@ -1,6 +1,7 @@
 package io.github.wwlgter.xingbian.ui
 
 import io.github.wwlgter.xingbian.R
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -20,6 +21,7 @@ import java.io.File
 /** 选一个文件夹当输出目录。 */
 @Composable
 fun DirPicker(start: File, onDone: (File) -> Unit, onCancel: () -> Unit) {
+    BackHandler { onCancel() }
     var dir by remember { mutableStateOf(if (start.isDirectory) start else File("/sdcard")) }
     val subs = remember(dir) {
         (dir.listFiles() ?: emptyArray())

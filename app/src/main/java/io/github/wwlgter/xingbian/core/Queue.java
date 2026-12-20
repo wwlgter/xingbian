@@ -205,6 +205,11 @@ public final class Queue {
                 // 探测失败不阻断转换，只是少了容器校验和淡出起点
             }
         }
+        // 进度要用时长做分母：编辑器导出的任务自带 info，但 item.meta 还是空的，
+        // 不补上的话百分比永远是 0（用户看到「0%」卡住）。
+        if (t.item.meta == null && t.spec.info != null) {
+            t.item.meta = io.github.wwlgter.xingbian.engine.Probe.toMeta(t.spec.info);
+        }
 
         try {
             File outDir = prefs.resolvedOutDir(ctx);
@@ -258,6 +263,13 @@ public final class Queue {
         notifyChanged(t);
         final int base = Math.max(0, Math.min(90, basePercent));
 
+        // 两遍响度归一：先测一遍（只测量，不改声音），再带着静态增益做真正的转换。
+        // 单遍 loudnorm 是动态增益，慢且会压缩动态；两遍是 EBU R128 的标准做法。
+        if (t.spec.loudnorm && t.spec.loudness == null && t.spec.info != null
+                && t.spec.info.duration > 0) {
+            measureLoudness(t);
+        }
+
         final String[] args = FfmpegArgs.build(t.spec);
         final AtomicLong lastTick = new AtomicLong(0);
 
@@ -302,7 +314,14 @@ public final class Queue {
                             int p = base + (int) ((99 - base) * Math.min(1.0, time / dur));
                             t.percent = Math.max(t.percent, Math.min(99, p));
                         }
-                        t.speed = s.getSpeed();
+                        // ffmpeg-kit 自带的 speed 在滤镜密集时不准（会算出很离谱的值），
+                        // 这里自己按「已处理的输出时长 / 已用时间」算，实测和真实速度一致。
+                        double selfSpeed = 0;
+                        if (dur > 0 && now > started) {
+                            selfSpeed = time / (double) (now - started);
+                        }
+                        double kitSpeed = s.getSpeed();
+                        t.speed = selfSpeed > 0 ? selfSpeed : kitSpeed;
                         t.elapsedMs = now - started;
                         t.note = "转换中";
                         notifyChanged(t);
@@ -323,6 +342,57 @@ public final class Queue {
             cleanupPartial(t);
             notifyChanged(t);
         }
+    }
+
+    /**
+     * 第一遍：只测响度（ebur128），不产出文件。测完把结果塞回 spec，
+     * 第二遍就只套静态增益，比单遍 loudnorm 快好几倍。
+     */
+    private void measureLoudness(final Task t) {
+        t.note = "测量响度…";
+        notifyChanged(t);
+        try {
+            // 测量要和最终输出听到的是同一条信号：用同一个前置滤镜链（降噪/音色/增益），
+            // 只是最后不接编码器。多声源混音（3D）的情况退回单遍，避免测错对象。
+            if (t.spec.spatial != null) return;
+            List<String> args = new ArrayList<String>();
+            args.add("-hide_banner");
+            args.add("-nostdin");
+            if (t.spec.trimStart > 0) { args.add("-ss"); args.add(String.valueOf(t.spec.trimStart)); }
+            if (t.spec.trimEnd > 0) { args.add("-to"); args.add(String.valueOf(t.spec.trimEnd)); }
+            args.add("-i");
+            args.add(t.spec.input);
+            List<String> chain = io.github.wwlgter.xingbian.engine.FfmpegArgs.audioFilterChain(t.spec);
+            args.add("-af");
+            args.add(chain.isEmpty() ? "ebur128=peak=true:framelog=quiet"
+                    : joinWith(chain, "ebur128=peak=true:framelog=quiet"));
+            args.add("-f");
+            args.add("null");
+            args.add("-");
+            com.arthenica.ffmpegkit.FFmpegSession s =
+                    FFmpegKit.executeWithArguments(args.toArray(new String[0]));
+            if (s == null || !ReturnCode.isSuccess(s.getReturnCode())) return;
+            String logs = s.getAllLogsAsString();
+            if (logs == null) logs = s.getOutput();
+            io.github.wwlgter.xingbian.engine.LoudnessMeter.Result r =
+                    io.github.wwlgter.xingbian.engine.LoudnessMeter.parse(logs);
+            if (!r.linearOk) return;
+            t.spec.loudness = io.github.wwlgter.xingbian.engine.LoudnessMeter
+                    .toSpec(r, t.spec.targetLufs, t.spec.truePeak);
+        } catch (Throwable ignored) {
+            // 测不出来就退回单遍 loudnorm，不影响正确性
+        }
+    }
+
+    private static String joinWith(List<String> parts, String tail) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < parts.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(parts.get(i));
+        }
+        if (sb.length() > 0) sb.append(',');
+        sb.append(tail);
+        return sb.toString();
     }
 
     /** 转换完成后探测输出文件，给用户看「实际输出了什么」。 */

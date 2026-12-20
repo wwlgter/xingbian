@@ -258,6 +258,11 @@ private fun Root(
                     initial = spatial,
                     previewPath = picked.firstOrNull { it.kind() == Item.Kind.AUDIO && it.file != null }
                         ?.file?.absolutePath,
+                    denoise = prefs.denoise(),
+                    denoiseStrength = prefs.denoiseNr(),
+                    loudnorm = prefs.loudnorm(),
+                    targetLufs = prefs.lufs(),
+                    truePeak = prefs.peak(),
                     onApply = {
                         spatial = it
                         Haptics.medium(view)

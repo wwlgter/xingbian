@@ -110,10 +110,10 @@ public final class Prefs {
     public int vbr() { return i(K_VBR, -1); }
     public int sampleRate() { return i(K_SRATE, 0); }
     public int channels() { return i(K_CHANNELS, 0); }
-    public boolean loudnorm() { return b(K_LOUDNORM, false); }
+    public boolean loudnorm() { return b(K_LOUDNORM, true); }
     public int lufs() { return i(K_LUFS, -16); }
     public double peak() { return Double.parseDouble(str(K_PEAK, "-1.5")); }
-    public boolean denoise() { return b(K_DENOISE, false); }
+    public boolean denoise() { return b(K_DENOISE, true); }
     public int denoiseNr() { return i(K_DENOISE_NR, 12); }
     public int bass() { return i(K_BASS, 0); }
     public int treble() { return i(K_TREBLE, 0); }
@@ -158,8 +158,8 @@ public final class Prefs {
     public void resetAudio() {
         sp.edit()
                 .putInt(K_BITRATE, 192).putInt(K_VBR, -1).putInt(K_SRATE, 0).putInt(K_CHANNELS, 0)
-                .putBoolean(K_LOUDNORM, false).putInt(K_LUFS, -16).putString(K_PEAK, "-1.5")
-                .putBoolean(K_DENOISE, false).putInt(K_DENOISE_NR, 12)
+                .putBoolean(K_LOUDNORM, true).putInt(K_LUFS, -16).putString(K_PEAK, "-1.5")
+                .putBoolean(K_DENOISE, true).putInt(K_DENOISE_NR, 12)
                 .putInt(K_BASS, 0).putInt(K_TREBLE, 0).putInt(K_SURROUND, 0)
                 .putString(K_GAIN, "0").putString(K_TEMPO, "1")
                 .putString(K_FADE_IN, "0").putString(K_FADE_OUT, "0")

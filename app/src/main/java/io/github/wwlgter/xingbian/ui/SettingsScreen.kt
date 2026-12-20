@@ -3,6 +3,7 @@ package io.github.wwlgter.xingbian.ui
 import io.github.wwlgter.xingbian.R
 import android.content.Context
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -36,6 +37,11 @@ fun SettingsScreen(
     var showHidden by remember { mutableStateOf(prefs.showHidden()) }
     var hideSmall by remember { mutableStateOf(prefs.hideSmall()) }
     var stripMeta by remember { mutableStateOf(prefs.stripMeta()) }
+    var denoise by remember { mutableStateOf(prefs.denoise()) }
+    var denoiseNr by remember { mutableIntStateOf(prefs.denoiseNr()) }
+    var loudnorm by remember { mutableStateOf(prefs.loudnorm()) }
+    var lufs by remember { mutableIntStateOf(prefs.lufs()) }
+    var peak by remember { mutableStateOf(prefs.peak()) }
 
     Column(Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState())) {
         Text("设置", style = T28, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 8.dp))
@@ -96,6 +102,53 @@ fun SettingsScreen(
             Divider()
             SwitchRow("清掉拍摄信息", stripMeta) {
                 stripMeta = it; prefs.put(Prefs.K_STRIP_META, it)
+            }
+        }
+
+        Section("音质与试听")
+        SurfaceCard(Modifier.padding(horizontal = 16.dp)) {
+            SwitchRow("试听也降噪", denoise) {
+                denoise = it; prefs.put(Prefs.K_DENOISE, it)
+            }
+            Divider()
+            Column(Modifier.padding(16.dp, 10.dp)) {
+                Text("降噪强度（越小越保守）", style = T15)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(12 to "轻", 30 to "中", 50 to "强", 70 to "很强").forEach { (v, label) ->
+                        MiniChoice("$label $v", denoiseNr == v) {
+                            denoiseNr = v; prefs.put(Prefs.K_DENOISE_NR, v)
+                        }
+                    }
+                }
+            }
+            Divider()
+            SwitchRow("试听也做响度归一", loudnorm) {
+                loudnorm = it; prefs.put(Prefs.K_LOUDNORM, it)
+            }
+            Divider()
+            Column(Modifier.padding(16.dp, 10.dp)) {
+                Text("响度目标", style = T15)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(-14, -16, -18, -23).forEach { v ->
+                        MiniChoice("$v LUFS", lufs == v) {
+                            lufs = v; prefs.put(Prefs.K_LUFS, v)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text("真峰值上限", style = T15)
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(-1.0, -1.5, -2.0).forEach { v ->
+                        MiniChoice("%.1f dBTP".format(v), kotlin.math.abs(peak - v) < 0.01) {
+                            peak = v; prefs.put(Prefs.K_PEAK, v.toString())
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text("降噪/响度会改变底噪与响度；关掉可跳过准备阶段处理，更快。", style = T11)
             }
         }
 
@@ -183,4 +236,18 @@ private fun SwitchRow(title: String, on: Boolean, onChange: (Boolean) -> Unit) {
             )
         )
     }
+}
+
+@Composable
+private fun MiniChoice(label: String, on: Boolean, onClick: () -> Unit) {
+    Text(
+        label,
+        style = T13.copy(color = if (on) OnAccent else TextMid),
+        modifier = Modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (on) Accent else Surface2)
+            .border(1.dp, if (on) Accent else Line, RoundedCornerShape(9.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 7.dp)
+    )
 }

@@ -1,6 +1,7 @@
 package io.github.wwlgter.xingbian.ui
 
 import io.github.wwlgter.xingbian.R
+import androidx.activity.compose.BackHandler
 import android.net.Uri
 import android.os.Build
 import android.util.Size
@@ -53,6 +54,7 @@ fun FilePicker(
     onDone: (List<Item>) -> Unit,
     onCancel: () -> Unit
 ) {
+    BackHandler { onCancel() }
     val ctx = LocalContext.current
     var query by remember { mutableStateOf("") }
     var kind by remember { mutableStateOf<MediaFile.Kind?>(null) }

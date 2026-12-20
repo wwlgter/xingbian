@@ -164,6 +164,30 @@ public final class FfmpegArgs {
     // AUDIO：片段拼接 + 空间声场（filter_complex）
     // ------------------------------------------------------------------
 
+    /** 单个声源的运动角（度）关于时间 t（秒）的 ffmpeg 表达式。 */
+    private static String motionAngleExpr(SpatialSpec.Tap t) {
+        switch (t.motion) {
+            case CW:
+                return "(" + num(t.motionSpeed, 3) + ")*t";
+            case CCW:
+                return "-(" + num(t.motionSpeed, 3) + ")*t";
+            case SWING_LR:
+            case SWING_FB: {
+                double period = t.motionPeriod > 0 ? t.motionPeriod : 4.0;
+                double w = 2.0 * Math.PI / period;
+                String phase = num(Math.toRadians(t.motionPhase), 6);
+                String inner = num(w, 6) + "*t" + (phase.startsWith("-") ? phase : "+" + phase);
+                if (t.motion == SpatialSpec.Motion.SWING_LR) {
+                    return num(t.motionRange, 3) + "*sin(" + inner + ")";
+                }
+                // 前后摆：0 → 180 → 0（range=180 时正好从前到后）
+                return num(t.motionRange / 2.0, 3) + "*(1-cos(" + inner + "))";
+            }
+            default:
+                return "0";
+        }
+    }
+
     /**
      * segments：把源文件切成若干保留片段，按顺序拼起来（删段、复制段、换序）。
      * spatial：在拼接结果之上再走多轨 HRTF 声场。
@@ -200,8 +224,10 @@ public final class FfmpegArgs {
             SpatialSpec sp = s.spatial;
             List<SpatialSpec.Tap> taps = sp.enabledTaps();
 
-            List<HrtfBank.Entry> bank = sp.binaural ? HrtfBank.load(s.hrtfDir) : null;
-            if (sp.binaural && (s.hrtfDir == null || bank == null || bank.isEmpty())) {
+            boolean stereoMix = sp.stereoMix;
+            boolean hrtf = sp.binaural && !stereoMix;
+            List<HrtfBank.Entry> bank = hrtf ? HrtfBank.load(s.hrtfDir) : null;
+            if (hrtf && (s.hrtfDir == null || bank == null || bank.isEmpty())) {
                 throw new IllegalArgumentException("空间声场要 3D 双耳渲染，但找不到 HRTF 数据："
                         + (s.hrtfDir == null ? "(未指定 hrtfDir)" : s.hrtfDir + "/manifest.txt"));
             }
@@ -221,6 +247,7 @@ public final class FfmpegArgs {
             fc.append(";");
 
             int irInput = 1; // 输入 0 是主音频，HRIR 从 1 开始
+            String[] mixLabels = new String[n];
             for (int i = 0; i < n; i++) {
                 SpatialSpec.Tap t = taps.get(i);
                 String chExpr;
@@ -262,6 +289,23 @@ public final class FfmpegArgs {
                     tapLabel = "sp_tap" + i;
                 }
 
+                if (stereoMix) {
+                    // 3D 关闭：普通立体声直通混音。BOTH 原样保留 L/R，不下混单声道、不套 HRTF。
+                    StringBuilder sb = new StringBuilder();
+                    sb.append("[").append(tapLabel).append("]");
+                    if (t.channel == SpatialSpec.Channel.LEFT) sb.append("pan=stereo|c0=c0|c1=0*c0");
+                    else if (t.channel == SpatialSpec.Channel.RIGHT) sb.append("pan=stereo|c0=0*c1|c1=c1");
+                    else sb.append("anull");
+                    if ((t.clips == null || t.clips.isEmpty()) && t.delayMs > 0) {
+                        sb.append(",adelay=").append(t.delayMs).append(":all=1");
+                    }
+                    if (t.gainDb != 0) sb.append(",volume=").append(num(t.gainDb, 2)).append("dB");
+                    sb.append("[sp_o").append(i).append("];");
+                    fc.append(sb);
+                    mixLabels[i] = "sp_o" + i;
+                    continue;
+                }
+
                 // 取声道 →（非片段模式才用 delayMs）→ 音量
                 StringBuilder tap = new StringBuilder();
                 tap.append("pan=mono|c0=").append(chExpr);
@@ -292,27 +336,40 @@ public final class FfmpegArgs {
                       .append(",pan=stereo|c0=").append(num(gl, 4)).append("*c0|c1=").append(num(gr, 4)).append("*c0[sp_o")
                       .append(i).append("];");
                 }
+                mixLabels[i] = "sp_o" + i;
+                // 每个声源自己的运动（静态 HRIR 的声像旋转近似）；全局旋转在混音后另加
+                if (t.motion != SpatialSpec.Motion.NONE) {
+                    String deg = "(" + motionAngleExpr(t) + ")";
+                    String rad = "(" + deg + ")*PI/180";
+                    String expr = "val(0)*cos(" + rad + ")-val(1)*sin(" + rad + ")|"
+                            + "val(0)*sin(" + rad + ")+val(1)*cos(" + rad + ")";
+                    fc.append("[sp_o").append(i).append("]aeval='").append(expr)
+                      .append("'[sp_m").append(i).append("];");
+                    mixLabels[i] = "sp_m" + i;
+                }
             }
 
             // 混在一起
-            for (int i = 0; i < n; i++) fc.append("[sp_o").append(i).append("]");
+            for (int i = 0; i < n; i++) fc.append("[").append(mixLabels[i]).append("]");
             // 多声源余量按「同一声道组里启用的声源数量」分档，只衰减不放大（与实时引擎同一公式）。
             // 旧版按增益能量算 1/sqrt(sum g²)：调任一声源的音量都会改变全局余量，
             // 听感上像「调一个全都跟着变」。按数量分档后，只有增删同声道声源才动整体余量。
             // 左/右声道分开计数：双耳环绕的 LEFT+RIGHT 是两路独立素材，不互相衰减。
-            int leftN = 0, rightN = 0, bothN = 0;
-            for (SpatialSpec.Tap t : taps) {
-                if (t.channel == SpatialSpec.Channel.LEFT) leftN++;
-                else if (t.channel == SpatialSpec.Channel.RIGHT) rightN++;
-                else bothN++;
+            double headroom = 1.0;
+            if (!stereoMix) {
+                int leftN = 0, rightN = 0, bothN = 0;
+                for (SpatialSpec.Tap t : taps) {
+                    if (t.channel == SpatialSpec.Channel.LEFT) leftN++;
+                    else if (t.channel == SpatialSpec.Channel.RIGHT) rightN++;
+                    else bothN++;
+                }
+                int maxGroup = Math.max(leftN, Math.max(rightN, bothN));
+                if (maxGroup <= 1) headroom = 1.0;
+                else if (maxGroup <= 2) headroom = 0.71;
+                else if (maxGroup <= 4) headroom = 0.5;
+                else if (maxGroup <= 8) headroom = 0.35;
+                else headroom = 0.25;
             }
-            int maxGroup = Math.max(leftN, Math.max(rightN, bothN));
-            double headroom;
-            if (maxGroup <= 1) headroom = 1.0;
-            else if (maxGroup <= 2) headroom = 0.71;
-            else if (maxGroup <= 4) headroom = 0.5;
-            else if (maxGroup <= 8) headroom = 0.35;
-            else headroom = 0.25;
             if (n == 1) {
                 fc.append("anull[sp_mix];");
             } else {
@@ -320,7 +377,7 @@ public final class FfmpegArgs {
             }
 
             String cur = "sp_mix";
-            if (sp.rotationDegPerSec != 0) {
+            if (!stereoMix && sp.rotationDegPerSec != 0) {
                 double hz = sp.rotationDegPerSec / 360.0; // 每秒转几圈
                 String f = num(hz, 6);
                 String expr = "val(0)*cos(2*PI*" + f + "*t)-val(1)*sin(2*PI*" + f + "*t)|"
@@ -334,14 +391,29 @@ public final class FfmpegArgs {
                 cur = "sp_hr";
             }
             if (s.loudnorm) {
-                // 响度归一必须在多轨混音之后，否则多声源叠加会把目标顶偏
-                fc.append("[").append(cur).append("]loudnorm=I=")
-                  .append(num(s.targetLufs, 1)).append(":TP=").append(num(s.truePeak, 2))
-                  .append(":LRA=11,aresample=").append(rate).append("[sp_ln];");
-                cur = "sp_ln";
+                // 响度归一必须在多轨混音之后，否则多声源叠加会把目标顶偏。
+                // 两遍线性：只套静态增益（快、不压缩动态）；没有测量结果时退回单遍。
+                Spec.LoudnessMeasurement m = s.loudness;
+                if (m != null && m.linearOk) {
+                    double g = s.targetLufs - m.inputI + m.targetOffset;
+                    if (g != 0.0) {
+                        fc.append("[").append(cur).append("]volume=").append(num(g, 2)).append("dB[sp_ln];");
+                        cur = "sp_ln";
+                    }
+                } else {
+                    fc.append("[").append(cur).append("]loudnorm=I=")
+                      .append(num(s.targetLufs, 1)).append(":TP=").append(num(s.truePeak, 2))
+                      .append(":LRA=11,aresample=").append(rate).append("[sp_ln];");
+                    cur = "sp_ln";
+                }
             }
 
-            fc.append("[").append(cur).append("]alimiter=limit=0.95:level=0:latency=1[spout];");
+            // 直通模式（3D 关）不能加限幅，否则样本会变（与原音频不一致）
+            if (!stereoMix) {
+                fc.append("[").append(cur).append("]alimiter=limit=0.95:level=0:latency=1[spout];");
+            } else {
+                fc.append("[").append(cur).append("]anull[spout];");
+            }
 
             a.add("-filter_complex");
             a.add(fc.toString());
@@ -369,7 +441,7 @@ public final class FfmpegArgs {
             "aecho=0.8:0.86:19|37|59:0.22|0.16|0.11"
     };
 
-    static List<String> audioFilterChain(Spec s) {
+    public static List<String> audioFilterChain(Spec s) {
         List<String> f = new ArrayList<String>();
 
         if (s.denoise) {
@@ -444,8 +516,15 @@ public final class FfmpegArgs {
     static List<String> audioChainWithLoudnorm(Spec s) {
         List<String> f = audioFilterChain(s);
         if (s.loudnorm) {
-            f.add("loudnorm=I=" + num(s.targetLufs, 1) + ":TP=" + num(s.truePeak, 2) + ":LRA=11");
-            f.add("aresample=" + effectiveRate(s));
+            Spec.LoudnessMeasurement m = s.loudness;
+            if (m != null && m.linearOk) {
+                // 两遍线性归一：只套静态增益，不压缩动态（比单遍 loudnorm 快很多）
+                double g = s.targetLufs - m.inputI + m.targetOffset;
+                if (g != 0.0) f.add("volume=" + num(g, 2) + "dB");
+            } else {
+                f.add("loudnorm=I=" + num(s.targetLufs, 1) + ":TP=" + num(s.truePeak, 2) + ":LRA=11");
+                f.add("aresample=" + effectiveRate(s));
+            }
         }
         return f;
     }
@@ -590,6 +669,7 @@ public final class FfmpegArgs {
             audioOnly.loudnorm = s.loudnorm;
             audioOnly.targetLufs = s.targetLufs;
             audioOnly.truePeak = s.truePeak;
+            audioOnly.loudness = s.loudness;
             audioOnly.denoise = s.denoise;
             audioOnly.denoiseStrength = s.denoiseStrength;
             audioOnly.bassDb = s.bassDb;

@@ -1,6 +1,7 @@
 package io.github.wwlgter.xingbian.ui
 
 import io.github.wwlgter.xingbian.R
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -40,6 +41,7 @@ fun PresetSheet(
     onPick: (Presets.Preset) -> Unit,
     onClose: () -> Unit
 ) {
+    BackHandler { onClose() }
     Column(
         Modifier.fillMaxHeight(0.86f).fillMaxWidth()
             .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))

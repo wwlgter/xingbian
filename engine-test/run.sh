@@ -22,7 +22,7 @@ echo "########## 2. 编译引擎（-source 8 -target 8）##########"
 rm -rf "$OUT"
 mkdir -p "$OUT"
 # Probe.java 依赖 ffmpeg-kit 与 Android，桌面端跑不了，只编译纯 Java 的四个
-PURE="$ENGINE_SRC/Spec.java $ENGINE_SRC/FfmpegArgs.java $ENGINE_SRC/Presets.java $ENGINE_SRC/MediaInfo.java $ENGINE_SRC/SpatialSpec.java $ENGINE_SRC/HrtfBank.java $ENGINE_SRC/Segment.java $ENGINE_SRC/Clip.java"
+PURE="$ENGINE_SRC/Spec.java $ENGINE_SRC/FfmpegArgs.java $ENGINE_SRC/Presets.java $ENGINE_SRC/MediaInfo.java $ENGINE_SRC/SpatialSpec.java $ENGINE_SRC/HrtfBank.java $ENGINE_SRC/Segment.java $ENGINE_SRC/Clip.java $ENGINE_SRC/LoudnessMeter.java"
 if ! javac -source 8 -target 8 -encoding UTF-8 -d "$OUT" $PURE 2>&1 | grep -v 'bootstrap class path' | grep -v '^1 warning$'; then
   :
 fi

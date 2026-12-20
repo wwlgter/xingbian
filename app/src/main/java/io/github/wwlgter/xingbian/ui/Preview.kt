@@ -45,7 +45,10 @@ object Preview {
     /** 渲染 3D 空间声场（真实 HRTF 卷积），听到的就是成品。seconds<=0 表示整段（回退用，可能较慢）。 */
     fun renderSpatial(ctx: Context, input: String, spatial: SpatialSpec, hrtfDir: String,
                       seconds: Int = 0, masterGainDb: Float = 0f,
-                      bassDb: Int = 0, trebleDb: Int = 0): File? {
+                      bassDb: Int = 0, trebleDb: Int = 0,
+                      denoise: Boolean = false, denoiseStrength: Int = 12,
+                      loudnorm: Boolean = false, targetLufs: Int = -16,
+                      truePeak: Double = -1.5): File? {
         val out = File(ctx.cacheDir, "preview_${System.currentTimeMillis()}.flac")
         val spec = Spec.audio(input, out.absolutePath)
         spec.audioCodec = "flac"
@@ -55,6 +58,11 @@ object Preview {
         spec.gainDb = masterGainDb.toDouble()
         spec.bassDb = bassDb
         spec.trebleDb = trebleDb
+        spec.denoise = denoise
+        spec.denoiseStrength = denoiseStrength
+        spec.loudnorm = loudnorm
+        spec.targetLufs = targetLufs
+        spec.truePeak = truePeak
         spec.info = runCatching { Probe.probeInfo(input) }.getOrNull()
         return runRender(out, spec, seconds)
     }
@@ -71,6 +79,20 @@ object Preview {
 
     /** 当前播放进度（毫秒），没在播时返回 0。 */
     fun positionMs(): Int = try { player?.currentPosition?.coerceAtLeast(0) ?: 0 } catch (e: Exception) { 0 }
+
+    /** 回退渲染文件的时长（毫秒），未准备好时返回 0。 */
+    fun durationMs(): Int = try { player?.duration?.coerceAtLeast(0) ?: 0 } catch (e: Exception) { 0 }
+
+    /** 回退试听定位；只能主线程调用。 */
+    fun seekTo(ms: Long): Boolean {
+        val p = player ?: return false
+        return try {
+            p.seekTo(ms.coerceAtLeast(0L), MediaPlayer.SEEK_CLOSEST)
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
 
     /** seconds<=0 表示不截断（整段）；-t 必须放在输出文件之前才生效。 */
     private fun runRender(out: File, spec: Spec, seconds: Int = 20): File? {

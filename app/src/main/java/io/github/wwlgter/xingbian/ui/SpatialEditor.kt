@@ -27,11 +27,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.wwlgter.xingbian.R
 import io.github.wwlgter.xingbian.core.Hrtf
+import io.github.wwlgter.xingbian.engine.MediaInfo
+import io.github.wwlgter.xingbian.engine.Probe
 import io.github.wwlgter.xingbian.engine.SpatialSpec
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 private fun defaultSpatial(): SpatialSpec {
@@ -53,6 +58,11 @@ fun SpatialEditor(
     masterGainDb: Float = 0f,
     bassDb: Float = 0f,
     trebleDb: Float = 0f,
+    denoise: Boolean = false,
+    denoiseStrength: Int = 12,
+    loudnorm: Boolean = false,
+    targetLufs: Int = -16,
+    truePeak: Double = -1.5,
     onApply: (SpatialSpec?) -> Unit,
     onClose: () -> Unit
 ) {
@@ -68,12 +78,48 @@ fun SpatialEditor(
     var pendingPreset by remember { mutableIntStateOf(-1) }
     var focusAz by remember { mutableStateOf<Double?>(null) }
     var focusToken by remember { mutableIntStateOf(0) }
+    var sourceDur by remember { mutableDoubleStateOf(0.0) }
+    var peaks by remember { mutableStateOf<FloatArray?>(null) }
+    var playheadSec by remember { mutableDoubleStateOf(0.0) }
+    var rangeA by remember { mutableStateOf<Double?>(null) }
+    var rangeB by remember { mutableStateOf<Double?>(null) }
+    var loopRange by remember { mutableStateOf(false) }
+    var pendingSeekMs by remember { mutableLongStateOf(0L) }
+    var loudGain by remember { mutableDoubleStateOf(0.0) }
+    var dirty by remember { mutableStateOf(false) }
+    var showDiscard by remember { mutableStateOf(false) }
     val playToken = remember { AtomicInteger(0) }
     val active = remember { AtomicBoolean(true) }
-    BackHandler { onClose() }
+    BackHandler { if (dirty) showDiscard = true else onClose() }
+
+    val totalSec = remember(spec, sourceDur) {
+        var end = 0.0
+        for (t in spec.taps) {
+            if (!t.enabled) continue
+            val clips = t.clips
+            if (clips != null && clips.isNotEmpty()) {
+                for (c in clips) end = maxOf(end, c.at + (c.srcEnd - c.srcStart))
+            } else if (sourceDur > 0.0) {
+                end = maxOf(end, sourceDur + t.delayMs / 1000.0)
+            }
+        }
+        if (end <= 0.0) sourceDur else end
+    }
+    val totalNow by rememberUpdatedState(totalSec)
 
     LaunchedEffect(previewPath) {
-        if (previewPath != null) Realtime.prewarm(ctx, previewPath)
+        if (previewPath != null) {
+            Realtime.prewarm(ctx, previewPath, denoise, denoiseStrength)
+            val res = withContext(Dispatchers.IO) {
+                val mi = runCatching { Probe.raw(previewPath) }.getOrNull()
+                    ?.let { runCatching { MediaInfo.parse(it) }.getOrNull() }
+                val dur = mi?.duration ?: 0.0
+                val pk = if (dur > 0.05) computePeaks(ctx, previewPath, 600) else null
+                dur to pk
+            }
+            sourceDur = res.first
+            peaks = res.second
+        }
     }
 
     DisposableEffect(Unit) {
@@ -91,22 +137,24 @@ fun SpatialEditor(
                 hint = "渲染试听（非实时）：点「重新渲染试听」应用当前参数"
             } else {
                 delay(16)
-                Realtime.update(spec, masterGainDb, bassDb, trebleDb)
+                Realtime.update(spec, (masterGainDb + loudGain).toFloat(), bassDb, trebleDb)
             }
         }
     }
 
-    // 整段播完自动回到「试听」状态（fallback 的 Preview 自己会在结束时置 0）
+    // 整段播完自动回到「试听」状态；同时更新播放头、处理 A-B 试听段
     LaunchedEffect(playState, fallback) {
         if (playState == 2) {
             var started = false
             var idle = 0
             while (playState == 2) {
                 if (fallback) {
-                    delay(150)
-                    continue
-                }
-                if (Realtime.isPlaying()) {
+                    if (pendingSeekMs > 0L && Preview.durationMs() > 0) {
+                        Preview.seekTo(pendingSeekMs)
+                        playheadSec = (pendingSeekMs / 1000.0).coerceIn(0.0, max(0.01, totalNow))
+                        pendingSeekMs = 0L
+                    }
+                } else if (Realtime.isPlaying()) {
                     started = true
                     idle = 0
                 } else {
@@ -119,7 +167,28 @@ fun SpatialEditor(
                         break
                     }
                 }
-                delay(150)
+                val ms = if (fallback) Preview.positionMs().toLong() else Realtime.positionMs()
+                playheadSec = (ms / 1000.0).coerceIn(0.0, max(0.01, totalNow))
+                val a = rangeA
+                val b = rangeB
+                if (a != null && b != null && b > a + 0.03 && playheadSec >= b - 0.02) {
+                    if (loopRange) {
+                        if (fallback) Preview.seekTo((a * 1000).toLong()) else Realtime.seek((a * 1000).toLong())
+                        playheadSec = a
+                        delay(80)
+                        continue
+                    } else {
+                        if (fallback) Preview.stop() else Realtime.pause()
+                        playState = 0
+                        playheadSec = b
+                        break
+                    }
+                }
+                if (fallback && playState == 2) {
+                    delay(80)
+                    continue
+                }
+                delay(80)
             }
         }
     }
@@ -128,6 +197,7 @@ fun SpatialEditor(
         val c = spec.copy()
         block(c)
         spec = c
+        dirty = true
         if (sel >= c.taps.size) sel = maxOf(0, c.taps.size - 1)
     }
 
@@ -150,23 +220,75 @@ fun SpatialEditor(
         sel = 0
     }
 
+    fun seekSec(tt: Double) {
+        val t = tt.coerceIn(0.0, max(totalSec, 0.0))
+        playheadSec = t
+        if (playState == 2) {
+            if (fallback) {
+                if (!Preview.seekTo((t * 1000).toLong())) hint = "渲染试听还没准备好，稍后再拖"
+            } else {
+                Realtime.seek((t * 1000).toLong())
+            }
+        }
+    }
+
+    fun markRangeA() {
+        val b = rangeB
+        if (b != null && playheadSec >= b - 0.02) rangeB = null
+        rangeA = playheadSec
+        if (rangeB == null) loopRange = false
+        err = ""
+    }
+
+    fun markRangeB() {
+        val a = rangeA
+        if (a == null) {
+            err = "先点 A 设试听起点"
+            return
+        }
+        if (playheadSec <= a + 0.03) {
+            err = "B 要设在 A 后面"
+            return
+        }
+        rangeB = playheadSec
+        err = ""
+    }
+
     fun toggleTrial() {
         val path = previewPath
         if (path == null) return
         if (playState == 2) {
             playToken.incrementAndGet()
             Realtime.pause(); Preview.stop(); playState = 0
-            fallback = false; hint = ""
+            fallback = false; hint = ""; pendingSeekMs = 0L
         } else if (playState != 1) {
             val token = playToken.incrementAndGet()
             playState = 1; err = ""; hint = ""; fallback = false
+            var startMs = (playheadSec * 1000).toLong()
+            if (playheadSec >= totalSec - 0.05) {
+                playheadSec = 0.0
+                startMs = 0L
+            }
+            val abStart = rangeA
+            val abEnd = rangeB
+            if (abStart != null && abEnd != null && abEnd > abStart + 0.03
+                && (playheadSec < abStart || playheadSec >= abEnd - 0.01)) {
+                playheadSec = abStart
+                startMs = (abStart * 1000).toLong()
+            }
             val snap = spec.copy()
             Thread {
                 val handler = Handler(Looper.getMainLooper())
-                val live = Realtime.start(ctx, path, snap, masterGainDb, 0L, bassDb, trebleDb)
+                val g = if (loudnorm) {
+                    Loudness.previewGainDb(ctx, path, denoise, denoiseStrength, targetLufs, truePeak,
+                        masterGainDb.toDouble())
+                } else 0.0
+                val live = Realtime.start(ctx, path, snap, (masterGainDb + g).toFloat(), startMs, bassDb, trebleDb,
+                    denoise, denoiseStrength)
                 handler.post {
                     if (!active.get() || token != playToken.get()) return@post
                     if (live) {
+                        loudGain = g
                         playState = 2
                     } else {
                         val reason = Realtime.lastError
@@ -181,7 +303,9 @@ fun SpatialEditor(
                             val f = Preview.renderSpatial(ctx, path, snap, hrtfDir,
                                 seconds = 0, masterGainDb = masterGainDb,
                                 bassDb = bassDb.roundToInt(),
-                                trebleDb = trebleDb.roundToInt())
+                                trebleDb = trebleDb.roundToInt(),
+                                denoise = denoise, denoiseStrength = denoiseStrength,
+                                loudnorm = loudnorm, targetLufs = targetLufs, truePeak = truePeak)
                             handler.post {
                                 if (!active.get() || token != playToken.get()) return@post
                                 if (f == null) {
@@ -195,7 +319,10 @@ fun SpatialEditor(
                                             playState = 0; fallback = false; hint = ""
                                         }
                                     }
-                                    if (ok) playState = 2 else {
+                                    if (ok) {
+                                        pendingSeekMs = startMs
+                                        playState = 2
+                                    } else {
                                         playState = 0; fallback = false; hint = ""
                                         err = "播放失败"
                                     }
@@ -215,6 +342,7 @@ fun SpatialEditor(
         playState = 0
         fallback = false
         hint = ""
+        pendingSeekMs = 0L
         toggleTrial()
     }
 
@@ -227,7 +355,7 @@ fun SpatialEditor(
             Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onClose) {
+            IconButton(onClick = { if (dirty) showDiscard = true else onClose() }) {
                 AppIcon(R.drawable.ic_arrow_left, "返回", size = 22.dp)
             }
             Text("3D 声场", style = T20, modifier = Modifier.weight(1f))
@@ -288,6 +416,7 @@ fun SpatialEditor(
                         val c = spec.copy()
                         c.rotationDegPerSec = if (kind == 1) 60.0 else -60.0
                         spec = c
+                        dirty = true
                     } else {
                         // 只保留第 1 个声源（及其全部参数/片段）；只有会丢掉后续声源的片段时才确认
                         if (spec.taps.drop(1).any { it.clips?.isNotEmpty() == true }) {
@@ -435,25 +564,79 @@ fun SpatialEditor(
                         }
 
                         Spacer(Modifier.height(6.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("环绕旋转", style = T13, modifier = Modifier.weight(1f))
-                            SmallChip("关", spec.rotationDegPerSec == 0.0) { update { c -> c.rotationDegPerSec = 0.0 } }
-                            Spacer(Modifier.width(6.dp))
-                            SmallChip("顺时针", spec.rotationDegPerSec > 0) {
-                                update { c -> c.rotationDegPerSec = abs(c.rotationDegPerSec).let { if (it < 1.0) 60.0 else it } }
+                        Text("这个声源的运动（只影响声源 ${safeSel + 1}）", style = T11)
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                                .padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val mode = tap.motion
+                            SmallChip("静止", mode == SpatialSpec.Motion.NONE) {
+                                update { c -> c.taps[safeSel].motion = SpatialSpec.Motion.NONE }
                             }
-                            Spacer(Modifier.width(6.dp))
-                            SmallChip("逆时针", spec.rotationDegPerSec < 0) {
-                                update { c -> c.rotationDegPerSec = -abs(c.rotationDegPerSec).let { if (it < 1.0) 60.0 else it } }
+                            SmallChip("顺时针", mode == SpatialSpec.Motion.CW) {
+                                update { c -> c.taps[safeSel].motion = SpatialSpec.Motion.CW }
+                            }
+                            SmallChip("逆时针", mode == SpatialSpec.Motion.CCW) {
+                                update { c -> c.taps[safeSel].motion = SpatialSpec.Motion.CCW }
+                            }
+                            SmallChip("左右摆", mode == SpatialSpec.Motion.SWING_LR) {
+                                update { c -> c.taps[safeSel].motion = SpatialSpec.Motion.SWING_LR }
+                            }
+                            SmallChip("前后摆", mode == SpatialSpec.Motion.SWING_FB) {
+                                update { c -> c.taps[safeSel].motion = SpatialSpec.Motion.SWING_FB }
                             }
                         }
-                        if (spec.rotationDegPerSec != 0.0) {
-                            val seconds = (360.0 / abs(spec.rotationDegPerSec)).coerceIn(4.0, 30.0)
-                            LabeledSlider("转一圈", seconds.toFloat(), 4f..30f, "${seconds.roundToInt()} 秒") { v ->
-                                val sign = if (spec.rotationDegPerSec < 0) -1.0 else 1.0
-                                update { c -> c.rotationDegPerSec = sign * 360.0 / v.toDouble() }
+                        if (tap.motion == SpatialSpec.Motion.CW || tap.motion == SpatialSpec.Motion.CCW) {
+                            val seconds = (360.0 / tap.motionSpeed.coerceAtLeast(1.0)).coerceIn(2.0, 30.0)
+                            LabeledSlider("转一圈", seconds.toFloat(), 2f..30f, "${seconds.roundToInt()} 秒") { v ->
+                                update { c -> c.taps[safeSel].motionSpeed = 360.0 / v.toDouble() }
+                            }
+                        } else if (tap.motion == SpatialSpec.Motion.SWING_LR || tap.motion == SpatialSpec.Motion.SWING_FB) {
+                            val period = tap.motionPeriod.coerceIn(0.5, 12.0).toFloat()
+                            LabeledSlider("一次来回", period, 0.5f..12f, "%.1f 秒".format(period)) { v ->
+                                update { c -> c.taps[safeSel].motionPeriod = v.toDouble() }
+                            }
+                            val range = tap.motionRange.coerceIn(10.0, 180.0).toFloat()
+                            LabeledSlider("摆幅", range, 10f..180f, "${range.roundToInt()}°") { v ->
+                                update { c -> c.taps[safeSel].motionRange = v.toDouble() }
                             }
                         }
+                    }
+                }
+            }
+
+            // 全局参数：影响所有声源，和上面的“这个声源”明确分开
+            SurfaceCard(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Column(Modifier.padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("整体旋转（所有声源一起）", style = T11, modifier = Modifier.weight(1f))
+                        SmallChip("关", spec.rotationDegPerSec == 0.0) { update { c -> c.rotationDegPerSec = 0.0 } }
+                        Spacer(Modifier.width(6.dp))
+                        SmallChip("顺时针", spec.rotationDegPerSec > 0) {
+                            update { c -> c.rotationDegPerSec = abs(c.rotationDegPerSec).let { if (it < 1.0) 60.0 else it } }
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        SmallChip("逆时针", spec.rotationDegPerSec < 0) {
+                            update { c -> c.rotationDegPerSec = -abs(c.rotationDegPerSec).let { if (it < 1.0) 60.0 else it } }
+                        }
+                    }
+                    if (spec.rotationDegPerSec != 0.0) {
+                        val seconds = (360.0 / abs(spec.rotationDegPerSec)).coerceIn(4.0, 30.0)
+                        LabeledSlider("整体转一圈", seconds.toFloat(), 4f..30f, "${seconds.roundToInt()} 秒") { v ->
+                            val sign = if (spec.rotationDegPerSec < 0) -1.0 else 1.0
+                            update { c -> c.rotationDegPerSec = sign * 360.0 / v.toDouble() }
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text("空间模式", style = T11, modifier = Modifier.width(64.dp))
+                        SmallChip("双耳 3D", spec.binaural) { update { c -> c.binaural = true } }
+                        SmallChip("普通声像", !spec.binaural) { update { c -> c.binaural = false } }
                     }
                 }
             }
@@ -461,6 +644,36 @@ fun SpatialEditor(
         }
 
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("${fmtTime(playheadSec)} / ${fmtTime(totalSec)}", style = T11, modifier = Modifier.width(86.dp))
+                WaveformBar(
+                    peaks = peaks,
+                    duration = totalSec,
+                    position = playheadSec,
+                    onSeek = { seekSec(it) },
+                    modifier = Modifier.weight(1f),
+                    rangeA = rangeA,
+                    rangeB = rangeB
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("试听段", style = T11)
+                SmallChip("A ${rangeA?.let { fmtTime(it) } ?: "--"}", false) { markRangeA() }
+                SmallChip("B ${rangeB?.let { fmtTime(it) } ?: "--"}", false) { markRangeB() }
+                SmallChip("循环", loopRange) {
+                    if (rangeA != null && rangeB != null) loopRange = !loopRange
+                    else err = "先在播放头位置设 A 和 B"
+                }
+                if (rangeA != null || rangeB != null) {
+                    SmallChip("清除", false) {
+                        rangeA = null; rangeB = null; loopRange = false; err = ""
+                    }
+                }
+            }
             if (err.isNotEmpty()) Text(err, style = T11.copy(color = Bad), modifier = Modifier.padding(bottom = 4.dp))
             if (hint.isNotEmpty()) {
                 Row(
@@ -518,6 +731,20 @@ fun SpatialEditor(
                 },
                 dismissButton = {
                     TextButton(onClick = { pendingPreset = -1 }) { Text("取消") }
+                }
+            )
+        }
+
+        if (showDiscard) {
+            AlertDialog(
+                onDismissRequest = { showDiscard = false },
+                title = { Text("放弃 3D 修改？") },
+                text = { Text("返回后这次在 3D 声场里做的修改不会应用。") },
+                confirmButton = {
+                    TextButton(onClick = { showDiscard = false; onClose() }) { Text("放弃") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showDiscard = false }) { Text("继续编辑") }
                 }
             )
         }

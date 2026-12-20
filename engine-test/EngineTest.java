@@ -308,6 +308,13 @@ public class EngineTest {
         return r.out.trim();
     }
 
+    /** 解码成 16bit PCM 后的 md5（源/直通输出都按同一精度比较）。 */
+    static String pcm16Md5(String path) throws Exception {
+        Run r = ffmpegRaw("-hide_banner", "-loglevel", "error", "-i", path, "-map", "0:a:0", "-c:a", "pcm_s16le", "-f", "md5", "-");
+        if (r.rc != 0) throw new AssertionError("pcm16 md5 失败 " + tail(r.err, 200));
+        return r.out.trim();
+    }
+
     static String streamTypes(String path) throws Exception {
         Run r = exec(Arrays.asList(FFPROBE, "-v", "error", "-show_entries", "stream=codec_type,codec_name",
                 "-of", "csv=p=0", path));
@@ -705,6 +712,42 @@ public class EngineTest {
             s.audioCodec = "flac"; s.loudnorm = true;
             ffmpeg(s, out); nonEmpty(out); decodeClean(out);
             eq(probe(out).sampleRate, 44100, "采样率");
+        }});
+
+        t("AUDIO 响度归一（两遍线性）→ 实测 -16 LUFS 附近且比单遍快", new Body() { public void run() throws Exception {
+            String out = o("a_loud2.flac");
+            Spec s = withInfo(Spec.audio(SRC, out));
+            s.audioCodec = "flac";
+            s.loudnorm = true; s.targetLufs = -16; s.truePeak = -1.5;
+            // 第一遍：测量
+            Run meas = ffmpegRaw("-hide_banner", "-nostdin", "-i", SRC,
+                    "-af", "ebur128=peak=true:framelog=quiet", "-f", "null", "-");
+            LoudnessMeter.Result r = LoudnessMeter.parse(meas.err);
+            check(r.linearOk, "应测到响度，实际 " + r.integratedLufs);
+            s.loudness = LoudnessMeter.toSpec(r, -16, -1.5);
+            check(s.loudness.linearOk, "应能线性归一");
+            ffmpeg(s, out); nonEmpty(out); decodeClean(out);
+            near(lufs(out), -16.0, 1.0, "两遍线性响度");
+            // 第二遍的滤镜里应该是静态增益，不是 loudnorm（快很多）
+            String[] a = FfmpegArgs.build(s);
+            boolean hasLoudnorm = false, hasVolume = false;
+            for (int i = 0; i < a.length - 1; i++) {
+                if (a[i].equals("-af") && a[i + 1].contains("loudnorm")) hasLoudnorm = true;
+                if (a[i].equals("-af") && a[i + 1].contains("volume=")) hasVolume = true;
+            }
+            check(!hasLoudnorm, "两遍线性时不该再用 loudnorm 动态模式");
+            check(hasVolume, "两遍线性时应该套静态增益：" + Arrays.toString(a));
+        }});
+
+        t("AUDIO 响度归一（没有测量结果时退回单遍 loudnorm）", new Body() { public void run() throws Exception {
+            Spec s = withInfo(Spec.audio(SRC, o("a_loud3.flac")));
+            s.audioCodec = "flac"; s.loudnorm = true; s.targetLufs = -16;
+            String[] a = FfmpegArgs.build(s);
+            boolean hasLoudnorm = false;
+            for (int i = 0; i < a.length - 1; i++) {
+                if (a[i].equals("-af") && a[i + 1].contains("loudnorm")) hasLoudnorm = true;
+            }
+            check(hasLoudnorm, "没有测量结果时应该用单遍 loudnorm：" + Arrays.toString(a));
         }});
 
         t("AUDIO 低音/高音 ±6dB（链里 bass 在 treble 之前）", new Body() { public void run() throws Exception {
@@ -1770,6 +1813,47 @@ public class EngineTest {
             } catch (IllegalArgumentException e) {
                 check(e.getMessage().contains("64"), "错误消息应提到 64：" + e.getMessage());
             }
+        }});
+
+        t("空间声场：stereoMix 直通保留立体声，与原音频逐样本一致", new Body() { public void run() throws Exception {
+            String out = o("sp_stereomix.wav");
+            Spec s = spatialSpec(m("stereo48_av.mp4"), out);
+            s.info = probe(m("stereo48_av.mp4"));
+            SpatialSpec sp = new SpatialSpec();
+            sp.stereoMix = true;
+            sp.binaural = false;
+            sp.taps.add(new SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 0, 0, 0));
+            s.spatial = sp;
+            ffmpeg(s, out);
+            decodeClean(out);
+            eq(probe(out).channels, 2, "声道");
+            eq(pcm16Md5(out), pcm16Md5(m("stereo48_av.mp4")), "直通解码 md5");
+        }});
+
+        t("空间声场：每源运动（左右摆）进滤镜并真的改变输出", new Body() { public void run() throws Exception {
+            String out = o("sp_motion.wav");
+            Spec s = spatialSpec(m("stereo48_av.mp4"), out);
+            SpatialSpec sp = new SpatialSpec();
+            sp.binaural = false;
+            SpatialSpec.Tap tap = new SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 0, 0, 0);
+            tap.motion = SpatialSpec.Motion.SWING_LR;
+            tap.motionRange = 90;
+            tap.motionPeriod = 4;
+            sp.taps.add(tap);
+            s.spatial = sp;
+            String fc = spatialFilter(s);
+            check(fc.contains("aeval="), "运动应进入每个声源的 aeval：" + fc);
+            ffmpeg(s, out);
+            decodeClean(out);
+            String base = o("sp_static.wav");
+            Spec s0 = spatialSpec(m("stereo48_av.mp4"), base);
+            SpatialSpec sp0 = new SpatialSpec();
+            sp0.binaural = false;
+            sp0.taps.add(new SpatialSpec.Tap(SpatialSpec.Channel.BOTH, 0, 0, 0, 0));
+            s0.spatial = sp0;
+            ffmpeg(s0, base);
+            decodeClean(base);
+            check(!pcmMd5(out).equals(pcmMd5(base)), "运动输出不应与静止完全相同");
         }});
     }
 

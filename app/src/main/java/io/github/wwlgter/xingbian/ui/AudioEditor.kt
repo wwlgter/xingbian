@@ -97,7 +97,12 @@ private data class TTrack(
     val gainDb: Double = 0.0,
     val az: Double = 0.0,
     val el: Double = 0.0,
-    val enabled: Boolean = true
+    val enabled: Boolean = true,
+    val motion: SpatialSpec.Motion = SpatialSpec.Motion.NONE,
+    val motionSpeed: Double = 60.0,
+    val motionRange: Double = 90.0,
+    val motionPeriod: Double = 4.0,
+    val motionPhase: Double = 0.0
 )
 
 /** 整个编辑工程（可撤销）。 */
@@ -109,7 +114,8 @@ private data class Project(
     val denoise: Boolean = false,
     val loudnorm: Boolean = false,
     val rotation: Double = 0.0,
-    val binaural: Boolean = true
+    val binaural: Boolean = true,
+    val spatialOn: Boolean = false
 )
 
 private const val MAX_TRACKS = 24
@@ -134,7 +140,23 @@ private fun Project.toSpatial(): SpatialSpec {
         t.clips = tr.clips.map {
             Clip(it.srcStart, it.srcEnd, it.at, it.gainDb, it.fadeIn, it.fadeOut)
         }
+        t.motion = tr.motion
+        t.motionSpeed = tr.motionSpeed
+        t.motionRange = tr.motionRange
+        t.motionPeriod = tr.motionPeriod
+        t.motionPhase = tr.motionPhase
         sp.taps.add(t)
+    }
+    return sp
+}
+
+/** 播放/导出用的声场：3D 关闭时走普通立体声直通混音（不 HRTF、不下混单声道、不自动余量）。 */
+private fun Project.toPlaybackSpatial(): SpatialSpec {
+    val sp = toSpatial()
+    if (!spatialOn) {
+        sp.stereoMix = true
+        sp.binaural = false
+        sp.rotationDegPerSec = 0.0
     }
     return sp
 }
@@ -149,14 +171,16 @@ private fun spatialToProject(sp: SpatialSpec, base: Project, duration: Double): 
             }
         TTrack(
             clips = clips, channel = t.channel, gainDb = t.gainDb,
-            az = t.azimuth, el = t.elevation, enabled = t.enabled
+            az = t.azimuth, el = t.elevation, enabled = t.enabled,
+            motion = t.motion, motionSpeed = t.motionSpeed, motionRange = t.motionRange,
+            motionPeriod = t.motionPeriod, motionPhase = t.motionPhase
         )
     }
     return base.copy(tracks = tracks, rotation = sp.rotationDegPerSec, binaural = sp.binaural)
 }
 
 /** 抽波形：整条源压成 600 个峰值（够画多轨小波形，内存很小）。 */
-private fun computePeaks(ctx: android.content.Context, path: String, buckets: Int): FloatArray? {
+internal fun computePeaks(ctx: android.content.Context, path: String, buckets: Int): FloatArray? {
     val raw = File(ctx.cacheDir, "waveform_${System.currentTimeMillis()}.raw")
     val args = arrayOf(
         "-hide_banner", "-nostdin", "-y", "-i", path, "-vn",
@@ -200,7 +224,7 @@ private fun computePeaks(ctx: android.content.Context, path: String, buckets: In
     return out
 }
 
-private fun fmtTime(sec: Double): String {
+internal fun fmtTime(sec: Double): String {
     val s = max(0.0, sec)
     val m = (s / 60).toInt()
     val r = s - m * 60
@@ -222,6 +246,7 @@ fun AudioEditor(
     onExported: () -> Unit
 ) {
     val ctx = LocalContext.current
+    val prefs = remember { Prefs(ctx) }
     val density = LocalDensity.current
     var info by remember { mutableStateOf<MediaInfo?>(null) }
     var peaks by remember { mutableStateOf<FloatArray?>(null) }
@@ -236,6 +261,10 @@ fun AudioEditor(
     var pps by remember { mutableFloatStateOf(40f) }
     var playState by remember { mutableIntStateOf(0) }
     var fallback by remember { mutableStateOf(false) }
+    var rangeA by remember { mutableStateOf<Double?>(null) }
+    var rangeB by remember { mutableStateOf<Double?>(null) }
+    var loopRange by remember { mutableStateOf(false) }
+    var loudPreviewGain by remember { mutableDoubleStateOf(0.0) }
     val alive = remember { AtomicBoolean(true) }
     val playToken = remember { AtomicInteger(0) }
     var fmt by remember { mutableIntStateOf(2) }
@@ -269,11 +298,16 @@ fun AudioEditor(
         info = res.first
         peaks = res.second
         val d = res.first?.duration ?: 0.0
-        project = Project(tracks = if (d > 0.0) listOf(TTrack(clips = listOf(TClip(0.0, d, 0.0)))) else emptyList())
+        project = Project(
+            tracks = if (d > 0.0) listOf(TTrack(clips = listOf(TClip(0.0, d, 0.0)))) else emptyList(),
+            denoise = prefs.denoise(),
+            loudnorm = prefs.loudnorm()
+        )
         undoStack.clear(); redoStack.clear()
         selTrack = -1; selClip = -1; playhead = 0.0; pps = 40f
+        rangeA = null; rangeB = null; loopRange = false
         loading = false
-        if (d > 0.0) Realtime.prewarm(ctx, path)
+        if (d > 0.0) Realtime.prewarm(ctx, path, prefs.denoise(), prefs.denoiseNr())
     }
 
     DisposableEffect(Unit) {
@@ -302,6 +336,42 @@ fun AudioEditor(
         playState = 0
         fallback = false
         modeHint = ""
+    }
+
+    fun seekToSec(tt: Double) {
+        val t = tt.coerceIn(0.0, max(total, 0.0))
+        playhead = t
+        if (playState == 2) {
+            if (fallback) {
+                if (!Preview.seekTo((t * 1000).toLong())) {
+                    modeHint = "回退试听还没准备好，稍后再拖"
+                }
+            } else {
+                Realtime.seek((t * 1000).toLong())
+            }
+        }
+    }
+
+    fun markRangeA() {
+        val b = rangeB
+        if (b != null && playhead >= b - 0.02) rangeB = null
+        rangeA = playhead
+        if (rangeB == null) loopRange = false
+        err = ""
+    }
+
+    fun markRangeB() {
+        val a = rangeA
+        if (a == null) {
+            err = "先点 A 设试听起点"
+            return
+        }
+        if (playhead <= a + 0.03) {
+            err = "B 要设在 A 后面"
+            return
+        }
+        rangeB = playhead
+        err = ""
     }
 
     fun requestClose() {
@@ -451,8 +521,8 @@ fun AudioEditor(
         }
         err = ""
         val g = tr.gainDb
-        val left = TTrack(tr.clips, SpatialSpec.Channel.LEFT, g, 270.0, tr.el, tr.enabled)
-        val right = TTrack(tr.clips, SpatialSpec.Channel.RIGHT, g, 90.0, tr.el, tr.enabled)
+        val left = tr.copy(channel = SpatialSpec.Channel.LEFT, gainDb = g, az = 270.0)
+        val right = tr.copy(channel = SpatialSpec.Channel.RIGHT, gainDb = g, az = 90.0)
         val tracks = project.tracks.toMutableList().also { it.removeAt(selTrack); it.add(selTrack, right); it.add(selTrack, left) }
         commit(project.copy(tracks = tracks))
         selClip = -1
@@ -462,13 +532,16 @@ fun AudioEditor(
         val s = Spec.audio(path, outPath)
         s.audioCodec = when (fmt) { 0 -> "aac"; 1 -> "libmp3lame"; 2 -> "flac"; else -> "pcm_s24le" }
         s.bitrateKbps = when (fmt) { 0 -> 256; 1 -> 320; else -> 0 }
-        s.spatial = project.toSpatial()
+        s.spatial = project.toPlaybackSpatial()
         s.hrtfDir = Hrtf.dir(ctx)
         s.gainDb = project.gainDb
         s.bassDb = project.bassDb
         s.trebleDb = project.trebleDb
         s.denoise = project.denoise
+        s.denoiseStrength = prefs.denoiseNr()
         s.loudnorm = project.loudnorm
+        s.targetLufs = prefs.lufs()
+        s.truePeak = prefs.peak()
         s.info = info
         s.threads = Prefs(ctx).threads()
         return s
@@ -487,18 +560,36 @@ fun AudioEditor(
             playhead = 0.0
             startMs = 0L
         }
-        val specNow = project.toSpatial()
+        val abStart = rangeA
+        val abEnd = rangeB
+        if (abStart != null && abEnd != null && abEnd > abStart + 0.03
+            && (playhead < abStart || playhead >= abEnd - 0.01)) {
+            playhead = abStart
+            startMs = (abStart * 1000).toLong()
+        }
+        val specNow = project.toPlaybackSpatial()
         val gainNow = project.gainDb.toFloat()
         val bassNow = project.bassDb.toFloat()
         val trebleNow = project.trebleDb.toFloat()
+        val denoiseNow = project.denoise
+        val denoiseStrengthNow = prefs.denoiseNr()
+        val loudnormNow = project.loudnorm
+        val targetNow = prefs.lufs()
+        val peakNow = prefs.peak()
         val token = playToken.incrementAndGet()
         playState = 1; err = ""; fallback = false; modeHint = ""
         Thread {
             val handler = android.os.Handler(android.os.Looper.getMainLooper())
-            val live = Realtime.start(ctx, path, specNow, gainNow, startMs, bassNow, trebleNow)
+            val loudGain = if (loudnormNow) {
+                Loudness.previewGainDb(ctx, path, denoiseNow, denoiseStrengthNow, targetNow, peakNow,
+                    project.gainDb)
+            } else 0.0
+            val live = Realtime.start(ctx, path, specNow, (gainNow + loudGain).toFloat(), startMs, bassNow, trebleNow,
+                denoiseNow, denoiseStrengthNow)
             if (live) {
                 handler.post {
                     if (!alive.get() || playToken.get() != token) return@post
+                    loudPreviewGain = loudGain
                     playState = 2
                     modeHint = ""
                 }
@@ -558,6 +649,21 @@ fun AudioEditor(
                 if (playState != 2) break
                 val ms = if (fallback) Preview.positionMs().toLong() else Realtime.positionMs()
                 playhead = (ms / 1000.0).coerceIn(0.0, max(totalNow, 0.01))
+                val a = rangeA
+                val b = rangeB
+                if (a != null && b != null && b > a + 0.03 && playhead >= b - 0.02) {
+                    if (loopRange) {
+                        if (fallback) Preview.seekTo((a * 1000).toLong()) else Realtime.seek((a * 1000).toLong())
+                        playhead = a
+                        delay(40)
+                        continue
+                    } else {
+                        if (fallback) Preview.stop() else Realtime.pause()
+                        playState = 0
+                        playhead = b.coerceIn(0.0, max(totalNow, 0.01))
+                        break
+                    }
+                }
                 if (!fallback) {
                     if (Realtime.isPlaying()) {
                         started = true
@@ -582,7 +688,7 @@ fun AudioEditor(
     LaunchedEffect(playState, fallback, project) {
         if (playState == 2 && !fallback) {
             delay(16)
-            Realtime.update(project.toSpatial(), project.gainDb.toFloat(),
+            Realtime.update(project.toPlaybackSpatial(), (project.gainDb + loudPreviewGain).toFloat(),
                 project.bassDb.toFloat(), project.trebleDb.toFloat())
         }
     }
@@ -697,6 +803,36 @@ fun AudioEditor(
                     }
                 }
 
+                // 整段波形 + 试听段 A/B（0.9.2 轻量走带条；0.10.0 再做完整时间轴重做）
+                WaveformBar(
+                    peaks = peaks,
+                    duration = total,
+                    position = playhead,
+                    onSeek = { seekToSec(it) },
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                    rangeA = rangeA,
+                    rangeB = rangeB
+                )
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("试听段", style = T11)
+                    ToolChip("A ${rangeA?.let { fmtTime(it) } ?: "--"}", false) { markRangeA() }
+                    ToolChip("B ${rangeB?.let { fmtTime(it) } ?: "--"}", false) { markRangeB() }
+                    ToolChip("循环", loopRange) { v ->
+                        if (rangeA != null && rangeB != null) loopRange = v
+                        else err = "先在播放头位置设 A 和 B"
+                    }
+                    if (rangeA != null || rangeB != null) {
+                        ToolChip("清除", false) {
+                            rangeA = null; rangeB = null; loopRange = false; err = ""
+                        }
+                    }
+                }
+
                 // 时间轴：左边固定轨头（轨号 + 声道），右边横向滚动
                 val vScroll = rememberScrollState()
                 Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(vScroll)) {
@@ -716,15 +852,7 @@ fun AudioEditor(
                             Box(Modifier.width(contentW.dp).height(contentH.dp)) {
                                 Column {
                                     Ruler(total, pps) { t ->
-                                        if (fallback) {
-                                            modeHint = "渲染试听（非实时）不支持拖动进度"
-                                        } else {
-                                            val tt = t.coerceIn(0.0, max(total, 0.0))
-                                            playhead = tt
-                                            if (playState == 2) {
-                                                Realtime.seek((tt * 1000).toLong())
-                                            }
-                                        }
+                                        seekToSec(t)
                                     }
                                     project.tracks.forEachIndexed { ti, tr ->
                                         TrackRow(
@@ -797,15 +925,28 @@ fun AudioEditor(
                                 onChange = { v -> live(project.copy(trebleDb = v.roundToInt())) },
                                 onChangeFinished = { endEdit() })
                             Text(
-                                "低音/高音/整体音量实时生效；降噪/响度归一仅在导出时生效",
+                                "低音/高音/整体音量/降噪/响度实时生效（降噪/响度测量会稍慢，关掉更快）",
                                 style = T11, modifier = Modifier.padding(vertical = 2.dp)
                             )
                             Row(Modifier.padding(top = 2.dp, bottom = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ToolChip("3D 声场", project.spatialOn) { v ->
+                                    commit(project.copy(spatialOn = v))
+                                }
                                 ToolChip("降噪", project.denoise) { v ->
+                                    val wasPlaying = playState == 2
                                     commit(project.copy(denoise = v))
+                                    if (wasPlaying) {
+                                        stopPlayback()
+                                        modeHint = "降噪已改，点播放重新试听（需要重新准备 PCM）"
+                                    }
                                 }
                                 ToolChip("响度归一", project.loudnorm) { v ->
+                                    val wasPlaying = playState == 2
                                     commit(project.copy(loudnorm = v))
+                                    if (wasPlaying) {
+                                        stopPlayback()
+                                        modeHint = "响度归一已改，点播放重新试听"
+                                    }
                                 }
                             }
                         }
@@ -904,9 +1045,14 @@ fun AudioEditor(
                     masterGainDb = project.gainDb.toFloat(),
                     bassDb = project.bassDb.toFloat(),
                     trebleDb = project.trebleDb.toFloat(),
+                    denoise = project.denoise,
+                    denoiseStrength = prefs.denoiseNr(),
+                    loudnorm = project.loudnorm,
+                    targetLufs = prefs.lufs(),
+                    truePeak = prefs.peak(),
                     onApply = { sp ->
                         if (sp != null) {
-                            val next = spatialToProject(sp, project, duration)
+                            val next = spatialToProject(sp, project, duration).copy(spatialOn = true)
                             if (next != project) { pushUndo(project); project = next; clampSel() }
                         }
                         showSpatial = false

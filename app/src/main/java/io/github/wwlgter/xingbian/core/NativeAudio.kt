@@ -4,13 +4,13 @@ import io.github.wwlgter.xingbian.engine.SpatialSpec
 
 /**
  * C++ 实时双耳时间轴播放器。
- * 输入是解码好的 48k 立体声 16bit PCM（mmap 读取），按 声轨→片段 的时间轴实时混音；
+ * 输入是解码好的 48k 立体声 float32 PCM（mmap 读取），按 声轨→片段 的时间轴实时混音；
  * 用 setTimeline() 更新参数，正在播的声音立刻跟着变，不用重新渲染。
  */
 class NativeAudio : AutoCloseable {
     private var handle: Long = nativeCreate()
 
-    fun loadPcm16(path: String): Boolean = nativeLoad16(handle, path)
+    fun loadPcmF32(path: String): Boolean = nativeLoadF32(handle, path)
     fun setHrtfDir(dir: String): Boolean = nativeSetHrtfDir(handle, dir)
 
     fun setTimeline(spec: SpatialSpec, masterGainDb: Float, bassDb: Float = 0f, trebleDb: Float = 0f) {
@@ -29,6 +29,11 @@ class NativeAudio : AutoCloseable {
         val clipGain = ArrayList<Float>()
         val clipFadeIn = ArrayList<Float>()
         val clipFadeOut = ArrayList<Float>()
+        val motionMode = IntArray(n)
+        val motionSpeed = FloatArray(n)
+        val motionRange = FloatArray(n)
+        val motionPeriod = FloatArray(n)
+        val motionPhase = FloatArray(n)
         for (i in 0 until n) {
             val t = taps[i]
             az[i] = t.azimuth.toFloat()
@@ -42,6 +47,11 @@ class NativeAudio : AutoCloseable {
             }
             channel[i] = ch
             enabled[i] = if (t.enabled) 1 else 0
+            motionMode[i] = t.motion.ordinal
+            motionSpeed[i] = t.motionSpeed.toFloat()
+            motionRange[i] = t.motionRange.toFloat()
+            motionPeriod[i] = t.motionPeriod.toFloat()
+            motionPhase[i] = t.motionPhase.toFloat()
             val clips = t.clips
             if (clips != null && clips.isNotEmpty()) {
                 val m = minOf(clips.size, 64)
@@ -61,7 +71,8 @@ class NativeAudio : AutoCloseable {
             clipStart.toDoubleArray(), clipEnd.toDoubleArray(), clipAt.toDoubleArray(),
             clipGain.toFloatArray(), clipFadeIn.toFloatArray(), clipFadeOut.toFloatArray(),
             clipStart.size, spec.rotationDegPerSec.toFloat(), if (spec.binaural) 1 else 0,
-            masterGainDb, bassDb, trebleDb)
+            masterGainDb, bassDb, trebleDb, if (spec.stereoMix) 1 else 0,
+            motionMode, motionSpeed, motionRange, motionPeriod, motionPhase)
     }
 
     fun seek(ms: Long) = nativeSeek(handle, ms)
@@ -84,7 +95,7 @@ class NativeAudio : AutoCloseable {
             System.loadLibrary("xingbian_audio")
         }
         @JvmStatic external fun nativeCreate(): Long
-        @JvmStatic external fun nativeLoad16(h: Long, path: String): Boolean
+        @JvmStatic external fun nativeLoadF32(h: Long, path: String): Boolean
         @JvmStatic external fun nativeSetHrtfDir(h: Long, dir: String): Boolean
         @JvmStatic external fun nativeSetTap(h: Long, index: Int, az: Float, el: Float,
                                              delayMs: Int, gainDb: Float, channel: Int, enabled: Boolean)
@@ -101,7 +112,9 @@ class NativeAudio : AutoCloseable {
             clipStart: DoubleArray, clipEnd: DoubleArray, clipAt: DoubleArray,
             clipGain: FloatArray, clipFadeIn: FloatArray, clipFadeOut: FloatArray,
             clipTotal: Int, rotation: Float, binaural: Int, masterGainDb: Float,
-            bassDb: Float, trebleDb: Float)
+            bassDb: Float, trebleDb: Float, stereoMix: Int,
+            motionMode: IntArray, motionSpeed: FloatArray, motionRange: FloatArray,
+            motionPeriod: FloatArray, motionPhase: FloatArray)
         @JvmStatic external fun nativeSeek(h: Long, ms: Long)
         @JvmStatic external fun nativePause(h: Long)
         @JvmStatic external fun nativeStart(h: Long): Boolean

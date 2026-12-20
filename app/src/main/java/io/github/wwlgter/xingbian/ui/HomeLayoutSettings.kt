@@ -1,6 +1,7 @@
 package io.github.wwlgter.xingbian.ui
 
 import io.github.wwlgter.xingbian.R
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -58,6 +59,7 @@ fun HomeLayoutSettings(
     onLayoutChange: (HomeLayout) -> Unit,
     onBack: () -> Unit
 ) {
+    BackHandler { onBack() }
     val layoutState = remember { mutableStateOf(layout) }
     val onChange by rememberUpdatedState(onLayoutChange)
     val haptics = LocalHapticFeedback.current

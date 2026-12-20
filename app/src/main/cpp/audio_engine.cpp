@@ -61,6 +61,12 @@ struct Track {
     int hrir = -1;
     int clipCount = 0;
     ClipF clips[MAX_CLIPS];
+    // 0.9.2 每个声源独立的运动（静态 HRIR 的声像旋转近似）
+    int motion = 0;          // 0 none 1 CW 2 CCW 3 swingLR 4 swingFB
+    float motionSpeed = 60.f;
+    float motionRange = 90.f;
+    float motionPeriod = 4.f;
+    float motionPhase = 0.f;
 };
 
 /** 音频线程专用：双二阶滤波系数与状态（低音/高音搁架，最终混音上处理）。 */
@@ -76,7 +82,7 @@ struct Engine {
     std::mutex mtx;
 
     // 源 PCM（mmap）
-    const int16_t* pcm = nullptr;
+    const float* pcm = nullptr;
     size_t pcmBytes = 0;
     int frames = 0; // 源帧数
     int channels = 2;
@@ -89,6 +95,7 @@ struct Engine {
     int trackCount = 0;
     float rotationDegPerSec = 0;
     bool binaural = true;
+    bool stereoMix = false;
     float masterGainDb = 0;
     float masterGainLinear = 1.f;
     float bassDb = 0;
@@ -110,6 +117,7 @@ struct Engine {
     int snapCount = 0;
     float snapRotation = 0;
     bool snapBinaural = true;
+    bool snapStereoMix = false;
     float snapMaster = 1.f;
     float snapHeadroom = 1.f;
     float snapBass = 0.f;
@@ -168,32 +176,42 @@ struct Engine {
             dst.channel = src.channel;
             dst.enabled = src.enabled;
             dst.hrir = src.hrir;
+            dst.motion = src.motion;
+            dst.motionSpeed = src.motionSpeed;
+            dst.motionRange = src.motionRange;
+            dst.motionPeriod = src.motionPeriod;
+            dst.motionPhase = src.motionPhase;
             int cc = src.clipCount < MAX_CLIPS ? src.clipCount : MAX_CLIPS;
             dst.clipCount = cc;
             for (int j = 0; j < cc; j++) dst.clips[j] = src.clips[j];
         }
         snapRotation = rotationDegPerSec;
         snapBinaural = binaural;
+        snapStereoMix = stereoMix;
         snapMaster = masterGainLinear;
         // 余量按「同一声道组里启用的声源数量」分档，只衰减不放大。
         // 以前按增益能量算（1/sqrt(sum g²)），调任一声源音量都会引起全局响度跳变——
         // 用户感知为「调一个全都跟着变」。改成按数量分档后，
         // 只有增删同声道声源时整体响度变一次，调单轨音量互不影响。
         // 左/右声道分开计数：双耳环绕的 LEFT+RIGHT 是两路独立素材，不互相衰减。
-        int leftN = 0, rightN = 0, bothN = 0;
-        for (int i = 0; i < n; i++) {
-            if (!snapTracks[i].enabled) continue;
-            if (snapTracks[i].channel == 0) leftN++;
-            else if (snapTracks[i].channel == 1) rightN++;
-            else bothN++;
+        if (stereoMix) {
+            snapHeadroom = 1.f;
+        } else {
+            int leftN = 0, rightN = 0, bothN = 0;
+            for (int i = 0; i < n; i++) {
+                if (!snapTracks[i].enabled) continue;
+                if (snapTracks[i].channel == 0) leftN++;
+                else if (snapTracks[i].channel == 1) rightN++;
+                else bothN++;
+            }
+            int maxGroup = leftN > rightN ? leftN : rightN;
+            if (bothN > maxGroup) maxGroup = bothN;
+            if (maxGroup <= 1) snapHeadroom = 1.f;
+            else if (maxGroup <= 2) snapHeadroom = 0.71f;
+            else if (maxGroup <= 4) snapHeadroom = 0.5f;
+            else if (maxGroup <= 8) snapHeadroom = 0.35f;
+            else snapHeadroom = 0.25f;
         }
-        int maxGroup = leftN > rightN ? leftN : rightN;
-        if (bothN > maxGroup) maxGroup = bothN;
-        if (maxGroup <= 1) snapHeadroom = 1.f;
-        else if (maxGroup <= 2) snapHeadroom = 0.71f;
-        else if (maxGroup <= 4) snapHeadroom = 0.5f;
-        else if (maxGroup <= 8) snapHeadroom = 0.35f;
-        else snapHeadroom = 0.25f;
         snapBass = bassDb;
         snapTreble = trebleDb;
         snapDuration = durationFrames;
@@ -330,6 +348,23 @@ static inline float softLimit(float x) {
     return x < 0.f ? -y : y;
 }
 
+/** 单个声源运动角（弧度），与 Java 导出端 motionAngleExpr 同一公式。 */
+static double motionAngleRad(const Track& tr, double t) {
+    double deg = 0.0;
+    if (tr.motion == 1) {
+        deg = (double) tr.motionSpeed * t;
+    } else if (tr.motion == 2) {
+        deg = -(double) tr.motionSpeed * t;
+    } else if (tr.motion == 3) {
+        double period = tr.motionPeriod > 0.f ? (double) tr.motionPeriod : 4.0;
+        deg = (double) tr.motionRange * sin(2.0 * PI * t / period + (double) tr.motionPhase * PI / 180.0);
+    } else if (tr.motion == 4) {
+        double period = tr.motionPeriod > 0.f ? (double) tr.motionPeriod : 4.0;
+        deg = (double) tr.motionRange * 0.5 * (1.0 - cos(2.0 * PI * t / period + (double) tr.motionPhase * PI / 180.0));
+    }
+    return deg * PI / 180.0;
+}
+
 static void dirVector(double sadieAz, double el, double& x, double& y, double& z) {
     double a = sadieAz * PI / 180.0;
     double e = el * PI / 180.0;
@@ -424,7 +459,7 @@ static aaudio_data_callback_result_t dataCallback(AAudioStream* stream, void* us
         e->hiState = BiquadState();
     }
     const int frames = e->frames;
-    const int16_t* pcm = e->pcm;
+    const float* pcm = e->pcm;
     const long long dur = e->snapDuration;
 
     if (!pcm || frames <= 0 || dur <= 0) {
@@ -436,7 +471,8 @@ static aaudio_data_callback_result_t dataCallback(AAudioStream* stream, void* us
     const double rotW = 2.0 * PI * ((double) e->snapRotation / 360.0) / sr;
     double ph = 2.0 * PI * ((double) e->snapRotation / 360.0) * ((double) p / sr);
     const int trackCount = e->snapCount;
-    const bool doConv = e->snapBinaural;
+    const bool stereoMix = e->snapStereoMix;
+    const bool doConv = e->snapBinaural && !stereoMix;
     const int maxLen = e->maxHrirLen;
     const float master = e->snapMaster;
     const bool useLo = fabsf(e->snapBass) > 0.001f;
@@ -471,7 +507,7 @@ static aaudio_data_callback_result_t dataCallback(AAudioStream* stream, void* us
                 e->silent[ti] = maxLen + 2;
                 e->wasEnabled[ti] = true;
             }
-            float x = 0.f;
+            float x = 0.f, xl = 0.f, xr = 0.f;
             if (tr.clipCount > 0) {
                 for (int ci = 0; ci < tr.clipCount && ci < MAX_CLIPS; ci++) {
                     const ClipF& c = tr.clips[ci];
@@ -482,9 +518,9 @@ static aaudio_data_callback_result_t dataCallback(AAudioStream* stream, void* us
                         double st = (double) c.srcStart + (t - (double) c.at);
                         long long si = (long long) (st * (double) sr);
                         if (si >= 0 && si < frames) {
-                            const int16_t* fr = pcm + (size_t) si * 2;
-                            float l = fr[0] / 32768.0f;
-                            float r = fr[1] / 32768.0f;
+                            const float* fr = pcm + (size_t) si * 2;
+                            float l = fr[0];
+                            float r = fr[1];
                             float cg = c.gainLinear;
                             if (c.fadeIn > 0.f && local < (double) c.fadeIn) {
                                 cg *= (float) (local / (double) c.fadeIn);
@@ -494,9 +530,15 @@ static aaudio_data_callback_result_t dataCallback(AAudioStream* stream, void* us
                                 if (rem < 0.0) rem = 0.0;
                                 cg *= (float) rem;
                             }
-                            if (tr.channel == 0) x += l * cg;
-                            else if (tr.channel == 1) x += r * cg;
-                            else x += 0.5f * (l + r) * cg;
+                            if (stereoMix) {
+                                if (tr.channel == 0) xl += l * cg;
+                                else if (tr.channel == 1) xr += r * cg;
+                                else { xl += l * cg; xr += r * cg; }
+                            } else {
+                                if (tr.channel == 0) x += l * cg;
+                                else if (tr.channel == 1) x += r * cg;
+                                else x += 0.5f * (l + r) * cg;
+                            }
                         }
                     }
                 }
@@ -506,12 +548,18 @@ static aaudio_data_callback_result_t dataCallback(AAudioStream* stream, void* us
                 if (st >= 0.0) {
                     long long si = (long long) (st * (double) sr);
                     if (si >= 0 && si < frames) {
-                        const int16_t* fr = pcm + (size_t) si * 2;
-                        float l = fr[0] / 32768.0f;
-                        float r = fr[1] / 32768.0f;
-                        if (tr.channel == 0) x += l;
-                        else if (tr.channel == 1) x += r;
-                        else x += 0.5f * (l + r);
+                        const float* fr = pcm + (size_t) si * 2;
+                        float l = fr[0];
+                        float r = fr[1];
+                        if (stereoMix) {
+                            if (tr.channel == 0) xl += l;
+                            else if (tr.channel == 1) xr += r;
+                            else { xl += l; xr += r; }
+                        } else {
+                            if (tr.channel == 0) x += l;
+                            else if (tr.channel == 1) x += r;
+                            else x += 0.5f * (l + r);
+                        }
                     }
                 }
             }
@@ -520,6 +568,13 @@ static aaudio_data_callback_result_t dataCallback(AAudioStream* stream, void* us
             if (gain > 4.f) gain = 4.f;
             gain *= master;
 
+            if (stereoMix) {
+                // 3D 关闭：立体声直通混音；不卷积、不旋转、不自动余量
+                sumL += xl * gain;
+                sumR += xr * gain;
+                continue;
+            }
+
             e->ring[ti][e->ringHead] = x;
             if (x == 0.f) {
                 if (e->silent[ti] < maxLen + 2) e->silent[ti]++;
@@ -527,6 +582,7 @@ static aaudio_data_callback_result_t dataCallback(AAudioStream* stream, void* us
                 e->silent[ti] = 0;
             }
             bool needConv = e->silent[ti] <= maxLen;
+            float outL = 0.f, outR = 0.f;
             if (doConv) {
                 if (needConv && tr.hrir >= 0 && tr.hrir < (int) e->bank.size()) {
                     const Hrir& h = e->bank[tr.hrir];
@@ -544,22 +600,33 @@ static aaudio_data_callback_result_t dataCallback(AAudioStream* stream, void* us
                         yr += h.r[k] * v;
                         if (--idx < 0) idx += RING;
                     }
-                    sumL += gain * yl;
-                    sumR += gain * yr;
+                    outL = gain * yl;
+                    outR = gain * yr;
                 }
             } else {
                 // 普通声像：和导出引擎一致（mono 后按方位做等功率声像）
                 double px = sin((double) tr.az * PI / 180.0);
                 float gl = (float) sqrt(px <= -1.0 ? 0.0 : (px >= 1.0 ? 1.0 : (1.0 - px) / 2.0));
                 float gr = (float) sqrt(px <= -1.0 ? 1.0 : (px >= 1.0 ? 0.0 : (1.0 + px) / 2.0));
-                sumL += x * gain * gl;
-                sumR += x * gain * gr;
+                outL = x * gain * gl;
+                outR = x * gain * gr;
             }
+            // 每个声源自己的运动：对该声源的立体声声像做旋转（静态 HRIR 近似）
+            if (tr.motion != 0) {
+                double ang = motionAngleRad(tr, t);
+                float mc = (float) cos(ang), ms = (float) sin(ang);
+                float rl = outL * mc - outR * ms;
+                float rr = outL * ms + outR * mc;
+                outL = rl;
+                outR = rr;
+            }
+            sumL += outL;
+            sumR += outR;
         }
         e->ringHead++;
         if (e->ringHead >= RING) e->ringHead = 0;
 
-        if (e->snapRotation != 0.f) {
+        if (!stereoMix && e->snapRotation != 0.f) {
             double c = cos(ph), s = sin(ph);
             float rl = (float) (sumL * c - sumR * s);
             float rr = (float) (sumL * s + sumR * c);
@@ -567,8 +634,10 @@ static aaudio_data_callback_result_t dataCallback(AAudioStream* stream, void* us
             sumR = rr;
         }
         // 多声源能量余量 → 低音/高音实时搁架 → 连续软限幅（上限 0.95）
-        sumL *= e->snapHeadroom;
-        sumR *= e->snapHeadroom;
+        if (!stereoMix) {
+            sumL *= e->snapHeadroom;
+            sumR *= e->snapHeadroom;
+        }
         if (useLo) processBiquad(loCoef, e->loState, sumL, sumR);
         if (useHi) processBiquad(hiCoef, e->hiState, sumL, sumR);
         sumL = softLimit(sumL);
@@ -674,7 +743,7 @@ Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeCreate(JNIEnv*, jclass) {
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeLoad16(JNIEnv* env, jclass, jlong h, jstring path) {
+Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeLoadF32(JNIEnv* env, jclass, jlong h, jstring path) {
     Engine* e = (Engine*) h;
     if (!e || e->stream != nullptr) return JNI_FALSE;
     if (path == nullptr) return JNI_FALSE;
@@ -683,19 +752,19 @@ Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeLoad16(JNIEnv* env, jclas
     if (p) env->ReleaseStringUTFChars(path, p);
     if (fd < 0) return JNI_FALSE;
     struct stat st;
-    if (fstat(fd, &st) != 0 || st.st_size < 4) { close(fd); return JNI_FALSE; }
+    if (fstat(fd, &st) != 0 || st.st_size < 8) { close(fd); return JNI_FALSE; }
     size_t bytes = (size_t) st.st_size;
-    bytes -= bytes % 4;
+    bytes -= bytes % 8; // 立体声 float32：每帧 2×4 字节
     void* map = mmap(nullptr, bytes, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
     if (map == MAP_FAILED) return JNI_FALSE;
     std::lock_guard<std::mutex> lk(e->mtx);
     unmapPcm(e);
-    e->pcm = (const int16_t*) map;
+    e->pcm = (const float*) map;
     e->pcmBytes = bytes;
     e->channels = 2;
     e->sampleRate = SR;
-    e->frames = (int) (bytes / 4);
+    e->frames = (int) (bytes / 8);
     e->pos.store(0);
     e->seekReq.store(false);
     e->paused.store(false);
@@ -787,7 +856,9 @@ Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeSetTimeline(JNIEnv* env, 
         jfloatArray clipGainArr, jfloatArray clipFadeInArr, jfloatArray clipFadeOutArr,
         jint clipTotal,
         jfloat rotation, jint binaural, jfloat masterGainDb,
-        jfloat bassDb, jfloat trebleDb) {
+        jfloat bassDb, jfloat trebleDb, jint stereoMix,
+        jintArray motionModeArr, jfloatArray motionSpeedArr, jfloatArray motionRangeArr,
+        jfloatArray motionPeriodArr, jfloatArray motionPhaseArr) {
     Engine* e = (Engine*) h;
     if (!e) return;
     if (tapCount < 0) tapCount = 0;
@@ -796,13 +867,19 @@ Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeSetTimeline(JNIEnv* env, 
     if (clipTotal > MAX_TRACKS * MAX_CLIPS) clipTotal = MAX_TRACKS * MAX_CLIPS;
     if (tapCount > 0) {
         if (!azArr || !elArr || !delayArr || !gainArr || !channelArr || !enabledArr
-                || !clipCountArr) return;
+                || !clipCountArr || !motionModeArr || !motionSpeedArr || !motionRangeArr
+                || !motionPeriodArr || !motionPhaseArr) return;
         if (env->GetArrayLength(azArr) < tapCount || env->GetArrayLength(elArr) < tapCount
                 || env->GetArrayLength(delayArr) < tapCount
                 || env->GetArrayLength(gainArr) < tapCount
                 || env->GetArrayLength(channelArr) < tapCount
                 || env->GetArrayLength(enabledArr) < tapCount
-                || env->GetArrayLength(clipCountArr) < tapCount) return;
+                || env->GetArrayLength(clipCountArr) < tapCount
+                || env->GetArrayLength(motionModeArr) < tapCount
+                || env->GetArrayLength(motionSpeedArr) < tapCount
+                || env->GetArrayLength(motionRangeArr) < tapCount
+                || env->GetArrayLength(motionPeriodArr) < tapCount
+                || env->GetArrayLength(motionPhaseArr) < tapCount) return;
     }
     if (clipTotal > 0) {
         if (!clipStartArr || !clipEndArr || !clipAtArr || !clipGainArr
@@ -817,6 +894,8 @@ Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeSetTimeline(JNIEnv* env, 
 
     std::vector<float> az(tapCount), el(tapCount), gain(tapCount);
     std::vector<int> delay(tapCount), channel(tapCount), enabled(tapCount), clipCount(tapCount);
+    std::vector<float> motionSpeed(tapCount), motionRange(tapCount), motionPeriod(tapCount), motionPhase(tapCount);
+    std::vector<int> motionMode(tapCount);
     if (tapCount > 0) {
         env->GetFloatArrayRegion(azArr, 0, tapCount, az.data());
         env->GetFloatArrayRegion(elArr, 0, tapCount, el.data());
@@ -825,6 +904,11 @@ Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeSetTimeline(JNIEnv* env, 
         env->GetIntArrayRegion(channelArr, 0, tapCount, channel.data());
         env->GetIntArrayRegion(enabledArr, 0, tapCount, enabled.data());
         env->GetIntArrayRegion(clipCountArr, 0, tapCount, clipCount.data());
+        env->GetIntArrayRegion(motionModeArr, 0, tapCount, motionMode.data());
+        env->GetFloatArrayRegion(motionSpeedArr, 0, tapCount, motionSpeed.data());
+        env->GetFloatArrayRegion(motionRangeArr, 0, tapCount, motionRange.data());
+        env->GetFloatArrayRegion(motionPeriodArr, 0, tapCount, motionPeriod.data());
+        env->GetFloatArrayRegion(motionPhaseArr, 0, tapCount, motionPhase.data());
     }
     std::vector<double> cs(clipTotal), ce(clipTotal), ca(clipTotal);
     std::vector<float> cg(clipTotal), cfi(clipTotal), cfo(clipTotal);
@@ -838,6 +922,7 @@ Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeSetTimeline(JNIEnv* env, 
     }
 
     std::lock_guard<std::mutex> lk(e->mtx);
+    bool modeChanged = (e->stereoMix != (stereoMix != 0)) || (e->binaural != (binaural != 0));
     e->trackCount = tapCount;
     int offset = 0;
     for (int i = 0; i < tapCount; i++) {
@@ -851,6 +936,11 @@ Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeSetTimeline(JNIEnv* env, 
         t.channel = channel[i] == 0 ? 0 : (channel[i] == 1 ? 1 : 2);
         t.enabled = enabled[i] != 0;
         t.hrir = nearestHrir(e->bank, t.az, t.el);
+        t.motion = motionMode[i] < 0 ? 0 : (motionMode[i] > 4 ? 4 : motionMode[i]);
+        t.motionSpeed = motionSpeed[i];
+        t.motionRange = motionRange[i];
+        t.motionPeriod = motionPeriod[i];
+        t.motionPhase = motionPhase[i];
         int n = clipCount[i];
         if (n < 0) n = 0;
         if (n > MAX_CLIPS) n = MAX_CLIPS;
@@ -873,12 +963,19 @@ Java_io_github_wwlgter_xingbian_core_NativeAudio_nativeSetTimeline(JNIEnv* env, 
     }
     e->rotationDegPerSec = rotation;
     e->binaural = binaural != 0;
+    e->stereoMix = stereoMix != 0;
     e->masterGainDb = masterGainDb;
     float mg = powf(10.f, masterGainDb / 20.f);
     if (mg > 4.f) mg = 4.f;
     e->masterGainLinear = mg;
     e->bassDb = bassDb;
     e->trebleDb = trebleDb;
+    if (modeChanged) {
+        memset(e->ring, 0, sizeof(e->ring));
+        memset(e->wasEnabled, 0, sizeof(e->wasEnabled));
+        memset(e->silent, 0, sizeof(e->silent));
+        e->ringHead = 0;
+    }
     recalcLocked(e);
 }
 

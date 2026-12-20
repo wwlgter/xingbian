@@ -85,7 +85,27 @@ internal object SpatialMath {
     }
 }
 
-internal class GlTap(val az: Double, val el: Double, val specIndex: Int)
+internal class GlTap(
+    val az: Double, val el: Double, val specIndex: Int,
+    val motion: Int = 0, val motionSpeed: Float = 60f,
+    val motionRange: Float = 90f, val motionPeriod: Float = 4f, val motionPhase: Float = 0f
+)
+
+/** 单个声源在时间 t（秒）的附加方位角（度）；与 C++/导出同一公式。 */
+internal fun glMotionDeg(tap: GlTap, tSec: Double): Double =
+    when (tap.motion) {
+        1 -> tap.motionSpeed.toDouble() * tSec
+        2 -> -tap.motionSpeed.toDouble() * tSec
+        3 -> {
+            val p = if (tap.motionPeriod > 0f) tap.motionPeriod.toDouble() else 4.0
+            tap.motionRange.toDouble() * sin(2.0 * Math.PI * tSec / p + tap.motionPhase.toDouble() * Math.PI / 180.0)
+        }
+        4 -> {
+            val p = if (tap.motionPeriod > 0f) tap.motionPeriod.toDouble() else 4.0
+            tap.motionRange.toDouble() * 0.5 * (1.0 - cos(2.0 * Math.PI * tSec / p + tap.motionPhase.toDouble() * Math.PI / 180.0))
+        }
+        else -> 0.0
+    }
 
 internal class GlScene(
     val taps: List<GlTap> = emptyList(),
@@ -134,7 +154,9 @@ internal class SpatialGlView(context: Context) : GLSurfaceView(context), ScaleGe
             val t = spec.taps[i]
             if (!t.enabled) continue
             if (i == selected) sel = taps.size
-            taps.add(GlTap(t.azimuth, t.elevation, i))
+            taps.add(GlTap(t.azimuth, t.elevation, i, t.motion.ordinal,
+                t.motionSpeed.toFloat(), t.motionRange.toFloat(),
+                t.motionPeriod.toFloat(), t.motionPhase.toFloat()))
         }
         scene = GlScene(taps, if (taps.isEmpty()) 0 else sel, playing, spec.rotationDegPerSec)
     }
@@ -162,8 +184,9 @@ internal class SpatialGlView(context: Context) : GLSurfaceView(context), ScaleGe
         val hitR2 = hitR * hitR
         var bestD = hitR2
         var selectedHit = -1
+        val nowSec = renderer.animTimeSec()
         sc.taps.forEachIndexed { i, t ->
-            SpatialMath.sourcePoint(t.az, t.el, pt)
+            SpatialMath.sourcePoint(t.az + glMotionDeg(t, nowSec), t.el, pt)
             val p = SpatialMath.projectToScreen(mvp, pt[0], pt[1], pt[2], width, height) ?: return@forEachIndexed
             val dx = p[0] - x
             val dy = p[1] - y
@@ -287,6 +310,7 @@ internal class SpatialGlRenderer(
     private var mSel = 0
 
     private var startNs = System.nanoTime()
+    fun animTimeSec(): Double = (System.nanoTime() - startNs) / 1_000_000_000.0
 
     fun attach(v: SpatialGlView) { view = v }
 
@@ -540,7 +564,7 @@ internal class SpatialGlRenderer(
         }
 
         // 5) 声源标记（2D 叠加，永远可见）
-        val mc = buildMarkers(sc, mvp, accentF, greyF, w, h)
+        val mc = buildMarkers(sc, mvp, accentF, greyF, w, h, t)
         if (mc > 0) {
             GLES20.glDisable(GLES20.GL_DEPTH_TEST)
             GLES20.glUseProgram(markerProg)
@@ -565,7 +589,7 @@ internal class SpatialGlRenderer(
     }
 
     // 场线：每条声轨画「声源 → 左右耳」两条弯曲线，用三角形带（这里用三角面）画成有宽度的 ribbon
-    private fun fieldVertices(sc: GlScene, selectedOnly: Boolean, buf: FloatBuffer): Int {
+    private fun fieldVertices(sc: GlScene, selectedOnly: Boolean, buf: FloatBuffer, t: Float): Int {
         val center = floatArrayOf(0f, SpatialMath.CENTER_Y, 0f)
         val src = FloatArray(3)
         val ear = FloatArray(3)
@@ -579,7 +603,7 @@ internal class SpatialGlRenderer(
         buf.clear()
         sc.taps.forEachIndexed { ti, tap ->
             if (selectedOnly && ti != sc.selected) return@forEachIndexed
-            SpatialMath.sourcePoint(tap.az, tap.el, src)
+            SpatialMath.sourcePoint(tap.az + glMotionDeg(tap, t.toDouble()), tap.el, src)
             for (li in 0..1) {
                 SpatialMath.earPoint(li == 0, ear)
                 // 二次贝塞尔控制点：向头部外侧鼓一点，像绕着头的磁场线
@@ -632,7 +656,7 @@ internal class SpatialGlRenderer(
 
     private fun buildField(sc: GlScene, mvp: FloatArray, accentF: FloatArray, greyF: FloatArray, t: Float, pulse: Float, w: Int, h: Int): Int {
         // 先画全部（选中也画在低透明度层），再单独画选中
-        val n = fieldVertices(sc, selectedOnly = false, buf = fieldBuffer)
+        val n = fieldVertices(sc, selectedOnly = false, buf = fieldBuffer, t = t)
         GLES20.glUseProgram(colorProg)
         GLES20.glUniformMatrix4fv(cMvpColor, 1, false, mvp, 0)
         GLES20.glUniform1f(cPtColor, 1f)
@@ -641,7 +665,7 @@ internal class SpatialGlRenderer(
     }
 
     private fun buildFieldSelected(sc: GlScene, mvp: FloatArray, accentF: FloatArray, t: Float, pulse: Float): Int {
-        val n = fieldVertices(sc, selectedOnly = true, buf = fieldBuffer)
+        val n = fieldVertices(sc, selectedOnly = true, buf = fieldBuffer, t = t)
         GLES20.glUniform4f(cColor, accentF[0], accentF[1], accentF[2], 0.55f * pulse)
         return n
     }
@@ -653,7 +677,7 @@ internal class SpatialGlRenderer(
         particleBuffer.clear()
         var count = 0
         sc.taps.forEachIndexed { ti, tap ->
-            SpatialMath.sourcePoint(tap.az, tap.el, src)
+            SpatialMath.sourcePoint(tap.az + glMotionDeg(tap, t.toDouble()), tap.el, src)
             for (li in 0..1) {
                 SpatialMath.earPoint(li == 0, ear)
                 val mx = (src[0] + ear[0]) / 2f
@@ -708,13 +732,13 @@ internal class SpatialGlRenderer(
         return count
     }
 
-    private fun buildMarkers(sc: GlScene, mvp: FloatArray, accentF: FloatArray, greyF: FloatArray, w: Int, h: Int): Int {
+    private fun buildMarkers(sc: GlScene, mvp: FloatArray, accentF: FloatArray, greyF: FloatArray, w: Int, h: Int, t: Float): Int {
         val src = FloatArray(3)
         markerPos.clear(); markerLocal.clear(); markerFlags.clear()
         var count = 0
         val corners = floatArrayOf(-1f, -1f, 0f, 1f, -1f, 0f, -1f, 1f, 0f, 1f, -1f, 0f, 1f, 1f, 0f, -1f, 1f, 0f)
         sc.taps.forEachIndexed { i, tap ->
-            SpatialMath.sourcePoint(tap.az, tap.el, src)
+            SpatialMath.sourcePoint(tap.az + glMotionDeg(tap, t.toDouble()), tap.el, src)
             val p = SpatialMath.projectToScreen(mvp, src[0], src[1], src[2], w, h) ?: return@forEachIndexed
             val selected = i == sc.selected
             val px = (if (selected) 13f else 10f) * density

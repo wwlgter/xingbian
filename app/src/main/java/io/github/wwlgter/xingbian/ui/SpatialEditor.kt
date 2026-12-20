@@ -88,7 +88,7 @@ fun SpatialEditor(
     LaunchedEffect(playState, fallback, spec, masterGainDb, bassDb, trebleDb) {
         if (playState == 2) {
             if (fallback) {
-                hint = "渲染试听（非实时）：参数已改，点「重新渲染试听」生效"
+                hint = "渲染试听（非实时）：点「重新渲染试听」应用当前参数"
             } else {
                 delay(16)
                 Realtime.update(spec, masterGainDb, bassDb, trebleDb)
@@ -188,7 +188,7 @@ fun SpatialEditor(
                                     playState = 0; err = "试听失败"
                                 } else {
                                     fallback = true
-                                    hint = "渲染试听（非实时）：可继续调参，点「重新渲染试听」生效"
+                                    hint = "渲染试听（非实时）：点「重新渲染试听」应用当前参数"
                                     err = ""
                                     val ok = Preview.play(f) {
                                         if (active.get() && token == playToken.get()) {
